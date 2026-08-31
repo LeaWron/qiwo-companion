@@ -82,6 +82,18 @@ jobs:
             tauri build
           fi
 
+      - name: Stage portable exe (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/companion-v* ]]; then
+            V="${GITHUB_REF_NAME#companion-v}"
+          else
+            V=$(grep -m1 '^version' src-tauri/Cargo.toml | sed 's/.*"\(.*\)".*//')
+          fi
+          # 单文件即可运行（资源内嵌，WebView2 为系统运行时）；供输入法安装器内置
+          cp src-tauri/target/release/qiwo-companion.exe              "src-tauri/target/release/bundle/nsis/qiwo-companion_${V}_portable.exe"
+
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
