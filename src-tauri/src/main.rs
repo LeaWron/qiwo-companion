@@ -5,12 +5,10 @@
 use std::fs;
 use std::path::PathBuf;
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
 
 use qiwo_sync::sync_engine::SyncEngine;
 use qiwo_sync::types::{Frontend, SyncMode, SyncRequest};
 use serde::{Deserialize, Serialize};
-use tauri::{Emitter, Manager};
 
 /// 平台默认 Rime 用户目录（D10：沿用 Rime 生态约定，不 Qiwo 化）。
 fn rime_user_dir() -> PathBuf {
@@ -42,7 +40,9 @@ struct WebDavConfig {
     username: String,
     password: String,
     device_id: String,
-    /// 自动同步间隔（分钟），0 = 关闭。macOS 上由输入法内建的自动同步负责。
+    /// 自动同步间隔（分钟），0 = 关闭。定时执行方是输入法本体：
+    /// Windows 为 QiwoServer（每分钟自检 INI，改动即时生效），macOS 为
+    /// Qiwo.app 内建 autoSync；companion 只负责读写该设置。
     #[serde(default)]
     auto_sync_minutes: u32,
 }
@@ -101,6 +101,9 @@ fn platform_load() -> WebDavConfig {
         remote_path: "qiwo-rime-sync".into(),
         ..Default::default()
     };
+    // 与 QiwoServer 的自动同步共用 auto_sync / sync_interval_minutes 两键
+    let mut auto_sync_on = false;
+    let mut interval_minutes: u32 = 60;
     if let Ok(text) = fs::read_to_string(webdav_ini_path()) {
         for line in text.lines() {
             let line = line.trim();
@@ -115,14 +118,16 @@ fn platform_load() -> WebDavConfig {
                     "username" => config.username = value,
                     "password" => config.password = value,
                     "device_id" => config.device_id = value,
-                    "auto_sync_minutes" => {
-                        config.auto_sync_minutes = value.parse().unwrap_or(0)
+                    "auto_sync" => auto_sync_on = value.parse::<i64>().unwrap_or(0) != 0,
+                    "sync_interval_minutes" => {
+                        interval_minutes = value.parse().unwrap_or(60)
                     }
                     _ => {}
                 }
             }
         }
     }
+    config.auto_sync_minutes = if auto_sync_on { interval_minutes } else { 0 };
     if config.device_id.trim().is_empty() {
         config.device_id = default_device_id();
     }
@@ -136,13 +141,18 @@ fn platform_save(config: &WebDavConfig) -> Result<(), String> {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let text = format!(
-        "[webdav]\nserver_url={}\nremote_path={}\nusername={}\npassword={}\ndevice_id={}\nauto_sync_minutes={}\n",
+        "[webdav]\nserver_url={}\nremote_path={}\nusername={}\npassword={}\ndevice_id={}\nauto_sync={}\nsync_interval_minutes={}\n",
         config.server_url,
         config.remote_path,
         config.username,
         config.password,
         config.device_id,
-        config.auto_sync_minutes
+        u8::from(config.auto_sync_minutes > 0),
+        if config.auto_sync_minutes > 0 {
+            config.auto_sync_minutes
+        } else {
+            60
+        }
     );
     fs::write(&path, text).map_err(|e| e.to_string())
 }
@@ -286,32 +296,15 @@ struct UiSummary {
     text: String,
 }
 
-// ---- 同步核心：手动按钮与自动同步循环共用 ----
+// ---- 同步核心（定时执行在输入法本体，companion 只有手动路径）----
 
-struct SyncGate {
-    running: tokio::sync::Mutex<()>,
-    last_auto: std::sync::Mutex<Instant>,
-}
-
-fn sync_gate() -> &'static SyncGate {
-    static GATE: OnceLock<SyncGate> = OnceLock::new();
-    GATE.get_or_init(|| SyncGate {
-        running: tokio::sync::Mutex::new(()),
-        last_auto: std::sync::Mutex::new(Instant::now()),
-    })
+fn sync_gate() -> &'static tokio::sync::Mutex<()> {
+    static GATE: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    GATE.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 
 async fn perform_sync(mode: &str, config: WebDavConfig) -> UiSummary {
-    let summary = perform_sync_inner(mode, config).await;
-    if summary.ok {
-        // 任何成功同步（含手动）都重置自动同步计时，避免紧跟一次多余的自动同步
-        *sync_gate().last_auto.lock().unwrap() = Instant::now();
-    }
-    summary
-}
-
-async fn perform_sync_inner(mode: &str, config: WebDavConfig) -> UiSummary {
-    let Ok(_guard) = sync_gate().running.try_lock() else {
+    let Ok(_guard) = sync_gate().try_lock() else {
         return UiSummary {
             ok: false,
             text: "已有一次同步在进行中".into(),
@@ -609,35 +602,107 @@ async fn check_update() -> UpdateInfo {
             }
         }
     };
-    let current = parse_version(env!("CARGO_PKG_VERSION"));
-    let latest = releases
-        .iter()
-        .filter_map(|r| {
-            r.tag_name
-                .strip_prefix("companion-v")
-                .map(|v| (parse_version(v), v.to_string(), r.html_url.clone()))
-        })
-        .max_by(|a, b| a.0.cmp(&b.0));
-    match latest {
-        Some((ver, ver_str, url)) if ver > current => UpdateInfo {
-            ok: true,
-            text: format!(
-                "发现新版本 {ver_str}（当前 {}），点击「打开下载页」获取",
+    let latest_for = |prefix: &str| {
+        releases
+            .iter()
+            .filter_map(|r| {
+                r.tag_name
+                    .strip_prefix(prefix)
+                    .map(|v| (normalize_version(v), v.to_string(), r.html_url.clone()))
+            })
+            .max_by(|a, b| a.0.cmp(&b.0))
+    };
+    let mut lines = Vec::new();
+    let mut update_url: Option<String> = None;
+
+    // 助手自身
+    let current = normalize_version(env!("CARGO_PKG_VERSION"));
+    match latest_for("companion-v") {
+        Some((ver, ver_str, url)) if ver > current => {
+            lines.push(format!(
+                "助手：发现新版本 {ver_str}（当前 {}）",
                 env!("CARGO_PKG_VERSION")
-            ),
-            url: Some(url),
-        },
-        Some(_) => UpdateInfo {
-            ok: true,
-            text: format!("已是最新版本（{}）", env!("CARGO_PKG_VERSION")),
-            url: None,
-        },
-        None => UpdateInfo {
-            ok: true,
-            text: "尚无助手的正式发布版本".into(),
-            url: None,
-        },
+            ));
+            update_url.get_or_insert(url);
+        }
+        Some(_) => lines.push(format!("助手：已是最新（{}）", env!("CARGO_PKG_VERSION"))),
+        None => lines.push("助手：尚无正式发布版本".into()),
     }
+
+    // 本机输入法（Linux 暂无版本探测渠道）
+    if let Some(tag_prefix) = ime_tag_prefix() {
+        match installed_ime_version() {
+            Some(installed) => match latest_for(tag_prefix) {
+                Some((ver, ver_str, url)) if ver > normalize_version(&installed) => {
+                    lines.push(format!("输入法：发现新版本 {ver_str}（当前 {installed}）"));
+                    update_url.get_or_insert(url);
+                }
+                Some(_) => lines.push(format!("输入法：已是最新（{installed}）")),
+                None => lines.push("输入法：远端暂无本平台的发布".into()),
+            },
+            None => lines.push("输入法：未检测到本机安装".into()),
+        }
+    }
+
+    UpdateInfo {
+        ok: true,
+        text: lines.join("\n"),
+        url: update_url,
+    }
+}
+
+fn ime_tag_prefix() -> Option<&'static str> {
+    #[cfg(target_os = "windows")]
+    {
+        Some("win-v")
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Some("mac-v")
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        None
+    }
+}
+
+/// 归一化版本便于比较：数字化并去掉尾部 0（"0.1.0.0" 与 "0.1.0" 视为同版本）。
+fn normalize_version(s: &str) -> Vec<u64> {
+    let mut v = parse_version(s);
+    while v.last() == Some(&0) {
+        v.pop();
+    }
+    v
+}
+
+/// 本机输入法已安装版本。
+#[cfg(target_os = "windows")]
+fn installed_ime_version() -> Option<String> {
+    use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY};
+    use winreg::RegKey;
+    // 32 位安装器写入的卸载信息（DisplayVersion 形如 0.1.0.0）
+    let key = RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey_with_flags(
+            "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Qiwo",
+            KEY_READ | KEY_WOW64_32KEY,
+        )
+        .ok()?;
+    key.get_value("DisplayVersion").ok()
+}
+
+#[cfg(target_os = "macos")]
+fn installed_ime_version() -> Option<String> {
+    let info: plist::Value =
+        plist::from_file("/Library/Input Methods/Qiwo.app/Contents/Info.plist").ok()?;
+    info.as_dictionary()?
+        .get("CFBundleVersion")?
+        .as_string()
+        .map(String::from)
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn installed_ime_version() -> Option<String> {
+    None
 }
 
 #[tauri::command]
@@ -656,86 +721,24 @@ fn open_url(url: String) -> Result<(), String> {
     result.map(|_| ()).map_err(|e| e.to_string())
 }
 
-// ---- 托盘与自动同步 ----
-
-fn show_main_window(app: &tauri::AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.show();
-        let _ = window.unminimize();
-        let _ = window.set_focus();
+/// 把自身路径登记到注册表，供 QiwoServer 托盘菜单「齐我助手」寻径。
+#[cfg(target_os = "windows")]
+fn register_companion_path() {
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    if let Ok((key, _)) = RegKey::predef(HKEY_CURRENT_USER).create_subkey("Software\\Qiwo") {
+        let _ = key.set_value("CompanionPath", &exe.display().to_string());
     }
 }
 
-fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
-    use tauri::menu::{Menu, MenuItem};
-    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-
-    let show = MenuItem::with_id(app, "show", "打开主界面", true, None::<&str>)?;
-    let sync = MenuItem::with_id(app, "sync", "立即同步", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show, &sync, &quit])?;
-
-    let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/icon.png"))?;
-    TrayIconBuilder::with_id("main-tray")
-        .icon(icon)
-        .tooltip("齐我输入法助手")
-        .menu(&menu)
-        .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| match event.id.as_ref() {
-            "show" => show_main_window(app),
-            "sync" => {
-                let handle = app.clone();
-                tauri::async_runtime::spawn(async move {
-                    let summary = perform_sync("sync", platform_load()).await;
-                    let _ = handle.emit("sync-result", &summary);
-                });
-            }
-            "quit" => std::process::exit(0),
-            _ => {}
-        })
-        .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } = event
-            {
-                show_main_window(tray.app_handle());
-            }
-        })
-        .build(app)?;
-    Ok(())
-}
-
-/// 自动同步循环：每分钟检查一次配置的间隔是否到期。
-/// macOS 上输入法本体已内建自动同步，companion 不再重复跑。
-#[cfg(not(target_os = "macos"))]
-fn spawn_auto_sync(handle: tauri::AppHandle) {
-    tauri::async_runtime::spawn(async move {
-        loop {
-            tokio::time::sleep(Duration::from_secs(60)).await;
-            let config = platform_load();
-            if config.auto_sync_minutes == 0 {
-                continue;
-            }
-            let due = {
-                let last = sync_gate().last_auto.lock().unwrap();
-                last.elapsed() >= Duration::from_secs(u64::from(config.auto_sync_minutes) * 60)
-            };
-            if !due {
-                continue;
-            }
-            let summary = perform_sync("sync", config).await;
-            *sync_gate().last_auto.lock().unwrap() = Instant::now();
-            let _ = handle.emit("sync-result", &summary);
-        }
-    });
-}
-
-#[cfg(target_os = "macos")]
-fn spawn_auto_sync(_handle: tauri::AppHandle) {}
+#[cfg(not(target_os = "windows"))]
+fn register_companion_path() {}
 
 fn main() {
+    register_companion_path();
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             load_config,
@@ -747,18 +750,6 @@ fn main() {
             check_update,
             open_url
         ])
-        .setup(|app| {
-            setup_tray(app)?;
-            spawn_auto_sync(app.handle().clone());
-            Ok(())
-        })
-        .on_window_event(|window, event| {
-            // 关窗驻留托盘，退出走托盘菜单
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                let _ = window.hide();
-                api.prevent_close();
-            }
-        })
         .run(tauri::generate_context!())
         .expect("error while running qiwo companion");
 }

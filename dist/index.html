@@ -34,7 +34,7 @@
 </head>
 <body>
   <h1>WebDAV 同步</h1>
-  <div class="sub">配置与各端输入法共用；关闭窗口后驻留托盘</div>
+  <div class="sub">配置与各端输入法共用；可从输入法托盘菜单「齐我助手」打开</div>
 
   <label>服务器地址</label>
   <input id="serverUrl" placeholder="https://dav.example.com" />
@@ -48,7 +48,7 @@
   <input id="deviceId" />
   <label>自动同步间隔（分钟，0 = 关闭）</label>
   <input id="autoSyncMinutes" type="number" min="0" step="5" />
-  <div class="hint">macOS 上由输入法内建的自动同步负责，此处间隔写入其设置</div>
+  <div class="hint">定时同步词库快照由输入法本体执行（Windows：QiwoServer，改动即时生效；macOS：输入法内建），此处只是它的设置开关</div>
 
   <div class="row">
     <button id="save" class="secondary">保存配置</button>
@@ -71,7 +71,6 @@ window.onerror = (msg) => {
   if (el) { el.textContent = "界面脚本错误：" + msg; el.className = "err"; }
 };
 const invoke = window.__TAURI__.core.invoke;
-const listen = window.__TAURI__.event.listen;
 const $ = (id) => document.getElementById(id);
 const FIELDS = ["serverUrl", "remotePath", "username", "password", "deviceId", "autoSyncMinutes"];
 
@@ -91,14 +90,9 @@ function setStatus(text, ok) {
 async function init() {
   const dir = await invoke("rime_dir_display");
   document.querySelector(".sub").textContent =
-    "配置保存于 " + dir + "（与各端输入法共用）；关闭窗口后驻留托盘";
+    "配置保存于 " + dir + "（与各端输入法共用）";
   const config = await invoke("load_config");
   for (const f of FIELDS) $(f).value = config[f] ?? "";
-  // 托盘菜单与自动同步的结果也显示到状态区
-  await listen("sync-result", (event) => {
-    const s = event.payload;
-    setStatus("[后台同步] " + s.text, s.ok);
-  });
 }
 
 $("save").onclick = async () => {

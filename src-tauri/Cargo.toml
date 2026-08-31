@@ -9,12 +9,12 @@ license = "GPL-3.0-or-later"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 qiwo-sync = { path = "../qiwo-sync-core/qiwo-sync" }
 dirs = "5"
-tokio = { version = "1", features = ["time", "sync"] }
+tokio = { version = "1", features = ["sync"] }
 # 与 qiwo-sync 同版同 TLS 栈，更新检查零新增编译面
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 
