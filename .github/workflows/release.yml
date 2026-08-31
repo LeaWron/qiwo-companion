@@ -73,6 +73,9 @@ jobs:
       - name: Build
         shell: bash
         run: |
+          # 清掉缓存恢复的旧 bundle，防止旧产物混进发布 glob
+          rm -rf src-tauri/target/release/bundle \
+                 src-tauri/target/universal-apple-darwin/release/bundle
           if [[ "${RUNNER_OS}" == "macOS" ]]; then
             tauri build --target universal-apple-darwin
           else
@@ -104,10 +107,10 @@ jobs:
             --notes "齐我输入法桌面伴随应用 ${VERSION}（Windows / macOS / Linux）" \
             2>/dev/null || true
           shopt -s nullglob
-          FILES=(src-tauri/target/release/bundle/nsis/*.exe \
-                 src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg \
-                 src-tauri/target/release/bundle/deb/*.deb \
-                 src-tauri/target/release/bundle/appimage/*.AppImage)
+          FILES=(src-tauri/target/release/bundle/nsis/qiwo-companion_*.exe \
+                 src-tauri/target/universal-apple-darwin/release/bundle/dmg/qiwo-companion_*.dmg \
+                 src-tauri/target/release/bundle/deb/qiwo-companion_*.deb \
+                 src-tauri/target/release/bundle/appimage/qiwo-companion_*.AppImage)
           if [[ ${#FILES[@]} -eq 0 ]]; then
             echo "未找到可发布的产物" >&2
             exit 1
