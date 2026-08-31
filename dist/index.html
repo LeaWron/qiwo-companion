@@ -57,6 +57,10 @@
   <div id="status"></div>
 
 <script>
+window.onerror = (msg) => {
+  const el = document.getElementById("status");
+  if (el) { el.textContent = "界面脚本错误：" + msg; el.className = "err"; }
+};
 const invoke = window.__TAURI__.core.invoke;
 const $ = (id) => document.getElementById(id);
 const FIELDS = ["serverUrl", "remotePath", "username", "password", "deviceId"];
