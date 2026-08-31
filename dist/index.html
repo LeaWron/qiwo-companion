@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>齐我输入法助手</title>
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    font-family: "Microsoft YaHei UI", system-ui, sans-serif;
+    margin: 0; padding: 24px; max-width: 520px;
+  }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  .sub { color: gray; font-size: 12px; margin-bottom: 20px; }
+  label { display: block; font-size: 13px; margin: 10px 0 4px; }
+  input {
+    width: 100%; box-sizing: border-box; padding: 7px 9px;
+    border: 1px solid #bbb; border-radius: 6px; font-size: 13px;
+  }
+  .row { display: flex; gap: 10px; margin-top: 18px; }
+  button {
+    flex: 1; padding: 9px 0; border: 0; border-radius: 6px;
+    background: #4a5ba6; color: #fff; font-size: 13px; cursor: pointer;
+  }
+  button.secondary { background: #778; }
+  #status {
+    margin-top: 16px; font-size: 13px; min-height: 2.4em;
+    white-space: pre-wrap; word-break: break-all;
+  }
+  #status.ok { color: #2b7a2b; }
+  #status.err { color: #b33; }
+</style>
+</head>
+<body>
+  <h1>WebDAV 同步</h1>
+  <div class="sub">配置保存于 <span id="rimeDir">…</span>\.qiwo-sync\webdav.ini，与各端共用</div>
+
+  <label>服务器地址</label>
+  <input id="serverUrl" placeholder="https://dav.example.com" />
+  <label>远端目录</label>
+  <input id="remotePath" placeholder="qiwo-rime-sync" />
+  <label>用户名</label>
+  <input id="username" />
+  <label>密码</label>
+  <input id="password" type="password" />
+  <label>设备 ID</label>
+  <input id="deviceId" />
+
+  <div class="row">
+    <button id="save" class="secondary">保存配置</button>
+    <button id="probe" class="secondary">测试连接</button>
+    <button id="sync">立即同步</button>
+  </div>
+  <div class="row">
+    <button id="push" class="secondary">推送到远端</button>
+    <button id="pull" class="secondary">从远端拉取</button>
+  </div>
+  <div id="status"></div>
+
+<script>
+const invoke = window.__TAURI__.core.invoke;
+const $ = (id) => document.getElementById(id);
+const FIELDS = ["serverUrl", "remotePath", "username", "password", "deviceId"];
+
+function readForm() {
+  const config = {};
+  for (const f of FIELDS) config[f] = $(f).value.trim();
+  return config;
+}
+
+function setStatus(text, ok) {
+  const el = $("status");
+  el.textContent = text;
+  el.className = ok === undefined ? "" : ok ? "ok" : "err";
+}
+
+async function init() {
+  $("rimeDir").textContent = await invoke("rime_dir_display");
+  const config = await invoke("load_config");
+  for (const f of FIELDS) $(f).value = config[f] ?? "";
+}
+
+$("save").onclick = async () => {
+  try {
+    await invoke("save_config", { config: readForm() });
+    setStatus("配置已保存", true);
+  } catch (e) {
+    setStatus(String(e), false);
+  }
+};
+
+$("probe").onclick = async () => {
+  setStatus("连接测试中…");
+  try {
+    const summary = await invoke("probe", { config: readForm() });
+    setStatus(summary.text, summary.ok);
+  } catch (e) {
+    setStatus(String(e), false);
+  }
+};
+
+for (const [id, mode] of [["sync", "sync"], ["push", "push"], ["pull", "pull"]]) {
+  $(id).onclick = async () => {
+    setStatus("同步中…");
+    try {
+      await invoke("save_config", { config: readForm() });
+      const summary = await invoke("run_sync", { mode, config: readForm() });
+      setStatus(summary.text, summary.ok);
+    } catch (e) {
+      setStatus(String(e), false);
+    }
+  };
+}
+
+init();
+</script>
+</body>
+</html>
