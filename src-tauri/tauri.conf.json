@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "齐我输入法助手",
+  "productName": "qiwo-companion",
   "version": "0.1.0",
   "identifier": "im.qiwo.companion",
   "build": {

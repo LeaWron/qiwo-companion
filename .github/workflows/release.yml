@@ -64,7 +64,7 @@ jobs:
         run: |
           TAG_VERSION="${GITHUB_REF_NAME#companion-v}"
           CARGO_VERSION=$(grep -m1 '^version' src-tauri/Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
-          CONF_VERSION=$(python3 -c "import json;print(json.load(open('src-tauri/tauri.conf.json'))['version'])")
+          CONF_VERSION=$(python3 -c "import json;print(json.load(open('src-tauri/tauri.conf.json', encoding='utf-8'))['version'])")
           if [[ "${TAG_VERSION}" != "${CARGO_VERSION}" || "${TAG_VERSION}" != "${CONF_VERSION}" ]]; then
             echo "tag ${TAG_VERSION} 与 Cargo.toml ${CARGO_VERSION} / tauri.conf.json ${CONF_VERSION} 不一致" >&2
             exit 1
@@ -93,8 +93,8 @@ jobs:
           GH_TOKEN: ${{ secrets.QIWO_RELEASES_TOKEN }}
         run: |
           if [[ -z "${GH_TOKEN}" ]]; then
-            echo "缺少 QIWO_RELEASES_TOKEN secret（fine-grained PAT，需 qiwo-releases 的 contents:write）" >&2
-            exit 1
+            echo "未配置 QIWO_RELEASES_TOKEN，跳过自动发布（产物已上传为 artifact，可在本机用 gh 下载后发布）"
+            exit 0
           fi
           VERSION="${GITHUB_REF_NAME#companion-v}"
           # 三平台 job 并发发布：create 失败（已存在）则直接 upload
