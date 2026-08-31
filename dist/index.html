@@ -48,11 +48,12 @@
   <div class="row">
     <button id="save" class="secondary">保存配置</button>
     <button id="probe" class="secondary">测试连接</button>
-    <button id="sync">立即同步</button>
+    <button id="sync" title="已安装齐我输入法时执行完整同步：导出词库快照 → 双向同步 → 合并他机词库 → 重新部署">立即同步</button>
   </div>
   <div class="row">
-    <button id="push" class="secondary">推送到远端</button>
-    <button id="pull" class="secondary">从远端拉取</button>
+    <button id="push" class="secondary" title="仅推送配置文件层，不含词库快照的导出与合并">推送到远端</button>
+    <button id="pull" class="secondary" title="仅拉取配置文件层，不含词库快照的导出与合并">从远端拉取</button>
+    <button id="redeploy" class="secondary">重新部署</button>
   </div>
   <div id="status"></div>
 
@@ -87,6 +88,16 @@ $("save").onclick = async () => {
   try {
     await invoke("save_config", { config: readForm() });
     setStatus("配置已保存", true);
+  } catch (e) {
+    setStatus(String(e), false);
+  }
+};
+
+$("redeploy").onclick = async () => {
+  setStatus("触发重新部署…");
+  try {
+    const summary = await invoke("redeploy");
+    setStatus(summary.text, summary.ok);
   } catch (e) {
     setStatus(String(e), false);
   }

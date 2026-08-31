@@ -145,6 +145,35 @@ async fn run_sync(mode: String, config: WebDavConfig) -> UiSummary {
             text: "尚未配置服务器地址".into(),
         };
     };
+    // 「立即同步」在检测到齐我输入法已安装时，委托 QiwoDeployer /sync：
+    // 它进程内持有 librime，编排完整四步曲（sync_user_data 导出 → WebDAV
+    // 双向 → sync_user_data 合并 → deploy），并读取同一份 webdav.ini。
+    // companion 直连 SyncEngine 只覆盖文件层，作为未安装齐我时的退化路径。
+    if mode == "sync" {
+        if let Some(deployer) = find_qiwo_deployer() {
+            return tauri::async_runtime::spawn_blocking(move || {
+                match std::process::Command::new(&deployer).arg("/sync").status() {
+                    Ok(status) if status.success() => UiSummary {
+                        ok: true,
+                        text: "已完成完整同步（词库快照导出/合并 + 配置 + 重新部署）".into(),
+                    },
+                    Ok(status) => UiSummary {
+                        ok: false,
+                        text: format!("QiwoDeployer /sync 退出码 {status}"),
+                    },
+                    Err(e) => UiSummary {
+                        ok: false,
+                        text: format!("启动 QiwoDeployer 失败：{e}"),
+                    },
+                }
+            })
+            .await
+            .unwrap_or(UiSummary {
+                ok: false,
+                text: "同步任务异常终止".into(),
+            });
+        }
+    }
     let mode = match mode.as_str() {
         "push" => SyncMode::Push,
         "pull" => SyncMode::Pull,
@@ -162,13 +191,20 @@ async fn run_sync(mode: String, config: WebDavConfig) -> UiSummary {
         dry_run: false,
     };
     match SyncEngine::new().execute(request).await {
-        Ok(summary) => UiSummary {
-            ok: true,
-            text: format!(
+        Ok(summary) => {
+            let mut text = format!(
                 "上传 {}，下载 {}，冲突备份 {}",
                 summary.uploaded, summary.downloaded, summary.conflicts_backed_up
-            ),
-        },
+            );
+            // 拉取到内容后自动重部署，使配置立即生效
+            if summary.downloaded > 0 {
+                match redeploy_frontend() {
+                    Ok(msg) => text.push_str(&format!("；{msg}")),
+                    Err(msg) => text.push_str(&format!("；{msg}")),
+                }
+            }
+            UiSummary { ok: true, text }
+        }
         Err(e) => UiSummary {
             ok: false,
             text: format!("{e:#}"),
@@ -233,6 +269,49 @@ fn rime_dir_display() -> String {
     rime_user_dir().display().to_string()
 }
 
+/// 触发输入法前端重新部署，使同步下来的配置立即生效。
+#[tauri::command]
+fn redeploy() -> UiSummary {
+    match redeploy_frontend() {
+        Ok(text) => UiSummary { ok: true, text },
+        Err(text) => UiSummary { ok: false, text },
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn find_qiwo_deployer() -> Option<std::path::PathBuf> {
+    use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY};
+    use winreg::RegKey;
+    // 安装器为 32 位进程，机器级配置在 32 位注册表视图（上游同布局）
+    let key = RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey_with_flags("Software\\Qiwo", KEY_READ | KEY_WOW64_32KEY)
+        .ok()?;
+    let root: String = key.get_value("QiwoRoot").ok()?;
+    let deployer = std::path::Path::new(&root).join("QiwoDeployer.exe");
+    deployer.exists().then_some(deployer)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn find_qiwo_deployer() -> Option<std::path::PathBuf> {
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn redeploy_frontend() -> Result<String, String> {
+    let deployer =
+        find_qiwo_deployer().ok_or("未找到齐我输入法安装信息（注册表 Software\\Qiwo）")?;
+    std::process::Command::new(&deployer)
+        .arg("/deploy")
+        .spawn()
+        .map_err(|e| format!("启动部署器失败：{e}"))?;
+    Ok("已触发重新部署".into())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn redeploy_frontend() -> Result<String, String> {
+    Err("当前平台的自动重部署待接入".into())
+}
+
 fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
@@ -240,6 +319,7 @@ fn main() {
             save_config,
             run_sync,
             probe,
+            redeploy,
             rime_dir_display
         ])
         .run(tauri::generate_context!())
