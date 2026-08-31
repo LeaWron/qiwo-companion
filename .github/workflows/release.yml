@@ -1,0 +1,116 @@
+name: release
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'companion-v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            bundles: src-tauri/target/release/bundle/nsis/*.exe
+          - os: macos-latest
+            bundles: src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          - os: ubuntu-latest
+            bundles: |
+              src-tauri/target/release/bundle/deb/*.deb
+              src-tauri/target/release/bundle/appimage/*.AppImage
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup Rust
+        run: rustup toolchain install stable --profile minimal
+
+      - name: Add macOS universal targets
+        if: runner.os == 'macOS'
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src-tauri/target
+          key: ${{ runner.os }}-companion-${{ hashFiles('src-tauri/Cargo.lock') }}
+
+      - name: Install Linux system deps
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
+            libayatana-appindicator3-dev librsvg2-dev patchelf
+
+      # 前端为纯静态文件，tauri CLI 仅作打包器（npm 装的是预编译二进制）
+      - name: Install tauri CLI
+        run: npm install -g @tauri-apps/cli
+
+      - name: Version consistency check
+        if: startsWith(github.ref, 'refs/tags/companion-v')
+        shell: bash
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#companion-v}"
+          CARGO_VERSION=$(grep -m1 '^version' src-tauri/Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
+          CONF_VERSION=$(python3 -c "import json;print(json.load(open('src-tauri/tauri.conf.json'))['version'])")
+          if [[ "${TAG_VERSION}" != "${CARGO_VERSION}" || "${TAG_VERSION}" != "${CONF_VERSION}" ]]; then
+            echo "tag ${TAG_VERSION} 与 Cargo.toml ${CARGO_VERSION} / tauri.conf.json ${CONF_VERSION} 不一致" >&2
+            exit 1
+          fi
+
+      - name: Build
+        shell: bash
+        run: |
+          if [[ "${RUNNER_OS}" == "macOS" ]]; then
+            tauri build --target universal-apple-darwin
+          else
+            tauri build
+          fi
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: companion-${{ runner.os }}
+          path: ${{ matrix.bundles }}
+          if-no-files-found: error
+
+      - name: Publish to qiwo-releases
+        if: startsWith(github.ref, 'refs/tags/companion-v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.QIWO_RELEASES_TOKEN }}
+        run: |
+          if [[ -z "${GH_TOKEN}" ]]; then
+            echo "缺少 QIWO_RELEASES_TOKEN secret（fine-grained PAT，需 qiwo-releases 的 contents:write）" >&2
+            exit 1
+          fi
+          VERSION="${GITHUB_REF_NAME#companion-v}"
+          # 三平台 job 并发发布：create 失败（已存在）则直接 upload
+          gh release create "${GITHUB_REF_NAME}" \
+            --repo LeaWron/qiwo-releases \
+            --title "齐我输入法助手 ${VERSION}" \
+            --notes "齐我输入法桌面伴随应用 ${VERSION}（Windows / macOS / Linux）" \
+            2>/dev/null || true
+          shopt -s nullglob
+          FILES=(src-tauri/target/release/bundle/nsis/*.exe \
+                 src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg \
+                 src-tauri/target/release/bundle/deb/*.deb \
+                 src-tauri/target/release/bundle/appimage/*.AppImage)
+          if [[ ${#FILES[@]} -eq 0 ]]; then
+            echo "未找到可发布的产物" >&2
+            exit 1
+          fi
+          gh release upload "${GITHUB_REF_NAME}" "${FILES[@]}" \
+            --repo LeaWron/qiwo-releases --clobber
