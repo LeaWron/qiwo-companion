@@ -2,8 +2,8 @@
 
 齐我输入法的桌面伴随应用（Tauri，Windows / macOS / Linux 一份代码），
 承载现代设置界面：WebDAV 同步、更新检查与安装。
-以 crate 方式直接链接 `qiwo-sync-core`（子模块），与各端共用同一套
-同步协议与配置文件（`<Rime 用户目录>/.qiwo-sync/webdav.ini`）。
+以 crate 方式直接链接 `qiwo-sync-core`（子模块），与各端共用同一套同步协议。
+配置文件不是助手自己定的，而是**跟着各平台输入法本体走**，见下。
 
 ## 分发方式
 
@@ -43,18 +43,27 @@ WinSparkle / Sparkle，托盘那条「检查更新」已经是一键下载安装
 | macOS | `/Library/Input Methods/Qiwo.app/Contents/Info.plist` 的 `CFBundleVersion` |
 | Linux | `/usr/share/qiwo/VERSION`（或 `/usr/local` 下同名文件）——Linux 没有注册表或包内元数据的等价物，这个纯文本文件是 qiwo-lin 的 CMake 专门为此装的 |
 
-### 密码存放
+### 配置存在哪
 
-| 平台 | 方式 |
-|------|------|
-| Windows | DPAPI 密文写入 `webdav.ini` 的 `password_dpapi`，与 QiwoDeployer 一致 |
-| macOS | 系统钥匙串（服务名 `im.rime.inputmethod.Qiwo.webdav`） |
-| Linux | 明文写入 `webdav.ini` 的 `password` |
+助手不另立门户，直接读写各平台输入法本体那一份，这样在哪边改都是同一份配置：
 
-Linux 这条是已知缺口：qiwo-lin 的引擎侧接了 libsecret，读取时也是
-**先读 ini 明文、读不到才查钥匙环**，所以助手写明文引擎认得，功能不受影响；
-但助手不会写钥匙环、也不会清掉其中的旧副本，于是先在引擎里设过密码的用户
-一旦动了助手，磁盘上就会多出一份明文，且明文优先。
+| 平台 | 文件 | 密码 |
+|------|------|------|
+| Windows | `%APPDATA%\Rime\.qiwo-sync\webdav.ini`（QiwoDeployer 同一份） | DPAPI 密文写在同文件的 `password_dpapi` |
+| macOS | `~/Library/Rime/.qiwo-sync/webdav.plist`（Qiwo.app 同一份） | 系统钥匙串，服务名 `im.rime.inputmethod.Qiwo.webdav` |
+| Linux | `$XDG_CONFIG_HOME/qiwo/webdav.conf`（ibus 引擎同一份，GKeyFile 格式） | Secret Service（GNOME Keyring / KWallet），schema `im.qiwo.webdav`、属性 `service=qiwo-webdav` |
+
+Linux 上没有可用的 Secret Service 时（无 D-Bus、没有钥匙环守护进程、用户拒绝
+解锁），回落到把明文写进 `webdav.conf` 并标 `password_storage_mode=local-file`
+——与 qiwo-lin 引擎的行为逐字一致。
+
+早期版本的助手在 Linux 上用的是自己的 `<Rime 用户目录>/.qiwo-sync/webdav.ini`，
+与引擎那份互不相干，在一边配了另一边看不见。现在首次加载时会自动迁移一次
+（读旧 ini → 写 `webdav.conf` + 钥匙环 → 抹掉旧 ini 里的明文密码键）。
+
+GKeyFile 的转义规则由 `keyfile` 模块实现，带单元测试且不加 `cfg`——这块要跟
+qiwo-lin 的 C 侧逐字对齐，写错的后果是「在助手里配了、引擎看不见」，
+而那种故障只在真机上才暴露。
 
 ## 构建
 

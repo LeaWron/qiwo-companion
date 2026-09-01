@@ -65,6 +65,13 @@ jobs:
         working-directory: src-tauri
         run: cargo clippy --all-targets -- -D warnings
 
+      # keyfile 模块要跟 qiwo-lin 的 C 侧逐字对齐（GKeyFile 的转义规则），
+      # 写错的后果是「在助手里配了、引擎看不见」——那种故障只在真机上暴露，
+      # 所以这里必须真的跑测试，不能只 check。
+      - name: cargo test
+        working-directory: src-tauri
+        run: cargo test
+
       - name: rustfmt
         working-directory: src-tauri
         run: cargo fmt --check
