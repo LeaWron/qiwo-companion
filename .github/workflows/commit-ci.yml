@@ -6,13 +6,14 @@
 # 编译错误要等合进 main 才发现。
 #
 # 这里只跑 ubuntu（1 倍），且不打包（cargo check 就够回答「能不能编」），
-# 顺带把 clippy 和格式检查带上。main 和 tag 交给 release.yml，不重复跑。
+# 顺带把 clippy 和格式检查带上。所有分支都跑，包括 main——release.yml 原本
+# 在 main 推送时也建一遍三 OS 矩阵，但它的 Publish 只认 companion-v* tag，
+# 所以那一轮建完就扔，纯烧计费分钟（macOS 那份占大头）。现在 main 的常规
+# 验证归这里，release.yml 只在 tag 上跑。
 name: commit ci
 
 on:
   push:
-    branches-ignore:
-      - main
 
 permissions:
   contents: read
