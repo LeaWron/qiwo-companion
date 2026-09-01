@@ -1,0 +1,93 @@
+# 逐提交的轻量验证。
+#
+# 助手此前只有 release.yml，触发条件是 main 推送和 companion-v* tag，而且是
+# windows + macos + ubuntu 三 OS 矩阵。在私有仓里 macOS 按 10 倍计费，光为了
+# 看一眼「代码还能不能编」就跑一遍矩阵太贵，结果就是功能分支上一次都不验，
+# 编译错误要等合进 main 才发现。
+#
+# 这里只跑 ubuntu（1 倍），且不打包（cargo check 就够回答「能不能编」），
+# 顺带把 clippy 和格式检查带上。所有分支都跑，包括 main——release.yml 原本
+# 在 main 推送时也建一遍三 OS 矩阵，但它的 Publish 只认 companion-v* tag，
+# 所以那一轮建完就扔，纯烧计费分钟（macOS 那份占大头）。现在 main 的常规
+# 验证归这里，release.yml 只在 tag 上跑。
+name: commit ci
+
+on:
+  push:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup Rust
+        run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src-tauri/target
+          key: Linux-companion-check-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: Linux-companion-check-
+
+      # tauri 的构建脚本要链 webkit2gtk 等一堆系统库，cargo check 也会跑
+      # 构建脚本，所以这些依赖照装不误。
+      - name: Install Linux system deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
+            libayatana-appindicator3-dev librsvg2-dev patchelf
+
+      # install_ime_update 的 Linux 实现（下载 tarball + pkexec 装）在
+      # Windows/macOS 上被 cfg 掉，只有这个 job 会真正编到它。
+      - name: cargo check
+        working-directory: src-tauri
+        run: cargo check --all-targets
+
+      - name: clippy
+        working-directory: src-tauri
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: rustfmt
+        working-directory: src-tauri
+        run: cargo fmt --check
+
+      # 前端是手写的静态文件，没有构建步骤，语法错只会在运行时炸成白屏。
+      - name: 前端语法检查
+        run: |
+          python3 - <<'PY'
+          import io, re
+          s = io.open('dist/index.html', encoding='utf-8').read()
+          m = re.search(r'<script>(.*)</script>', s, re.S)
+          assert m, 'dist/index.html 里没找到 <script> 块'
+          io.open('/tmp/app.js', 'w', encoding='utf-8').write(m.group(1))
+          PY
+          node --check /tmp/app.js
+
+      # 前端 invoke 的命令名必须都在 Rust 侧注册过，否则点下去只报
+      # "command not found"，而这类拼写错编译器看不见。
+      - name: 前后端命令名对账
+        run: |
+          python3 - <<'PY'
+          import io, re, sys
+          html = io.open('dist/index.html', encoding='utf-8').read()
+          rs = io.open('src-tauri/src/main.rs', encoding='utf-8').read()
+          handler = re.search(r'generate_handler!\[(.*?)\]', rs, re.S).group(1)
+          registered = {x.strip() for x in handler.split(',') if x.strip()}
+          used = set(re.findall(r'invoke\("([a-z_]+)"', html))
+          missing = sorted(used - registered)
+          if missing:
+              print('前端调用了未注册的命令：%s' % missing, file=sys.stderr)
+              sys.exit(1)
+          print('前端用到 %d 个命令，均已注册' % len(used))
+          PY

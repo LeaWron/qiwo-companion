@@ -1,8 +1,6 @@
 name: release
 on:
   push:
-    branches:
-      - main
     tags:
       - 'companion-v*'
   workflow_dispatch:
