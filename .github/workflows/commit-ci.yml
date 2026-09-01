@@ -14,7 +14,11 @@ name: commit ci
 
 on:
   push:
-    # tag 上归 release.yml，不重复跑（不写这行的话裸 push 连 tag 一起收）
+    # branches 和 tags-ignore 必须同时写。GitHub 的规则是：push 事件里只写
+    # tags-ignore 而不写 branches，分支推送就完全不触发——等于把这条 CI 关掉。
+    branches:
+      - '**'
+    # tag 上归 release.yml，不重复跑
     tags-ignore:
       - '**'
 
