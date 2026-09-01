@@ -560,19 +560,6 @@ mod linux_config {
         pub fn store(password: &str) -> bool {
             store_inner(password).is_ok()
         }
-
-        fn delete_inner() -> Result<(), secret_service::Error> {
-            let ss = SecretService::connect(EncryptionType::Dh)?;
-            let found = ss.search_items(attrs())?;
-            for item in found.unlocked.iter().chain(found.locked.iter()) {
-                item.delete()?;
-            }
-            Ok(())
-        }
-
-        pub fn delete() {
-            let _ = delete_inner();
-        }
     }
 
     pub fn platform_load() -> WebDavConfig {
@@ -636,15 +623,22 @@ mod linux_config {
             ),
         ];
 
-        if config.password.is_empty() {
-            secret::delete();
-        } else if secret::store(&config.password) {
-            entries.push(("password_storage_mode", "secret-service".into()));
-        } else {
-            // 没有可用钥匙环时才落明文，并照 C 侧的写法标注出来，
-            // 让「WebDAV 设置」对话框能如实显示密码存在哪。
-            entries.push(("password", config.password.clone()));
-            entries.push(("password_storage_mode", "local-file".into()));
+        // 密码为空时整块跳过——与 C 侧 qiwo_webdav_config_save 一致（那边的
+        // 删除是单独的 qiwo_webdav_config_delete_password，不走保存路径）。
+        //
+        // 这里原本调了 secret::delete()，是个静默丢数据的坑：钥匙环若处于锁定
+        // 状态，platform_load 读不到密码，界面密码框就是空的，用户随手点一下
+        // 保存，钥匙环里那条就没了。助手也没有「清除密码」这个动作，没有谁需要
+        // 这个删除。
+        if !config.password.is_empty() {
+            if secret::store(&config.password) {
+                entries.push(("password_storage_mode", "secret-service".into()));
+            } else {
+                // 没有可用钥匙环时才落明文，并照 C 侧的写法标注出来，
+                // 让「WebDAV 设置」对话框能如实显示密码存在哪。
+                entries.push(("password", config.password.clone()));
+                entries.push(("password_storage_mode", "local-file".into()));
+            }
         }
 
         fs::write(&path, keyfile::serialize(GROUP, &entries)).map_err(|e| e.to_string())?;
