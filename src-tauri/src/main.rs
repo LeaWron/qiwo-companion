@@ -528,42 +528,50 @@ mod linux_config {
             HashMap::from([("service", "qiwo-webdav"), ("xdg:schema", "im.qiwo.webdav")])
         }
 
+        // 三个入口都写成 `?` 早退的内层函数，不是为了好看：Item 借用
+        // Collection、Collection 借用 SecretService，把调用链直接当尾表达式
+        // 会让临时值活过这些局部变量，借用检查器不放行（E0597）。
+        fn load_inner() -> Result<Option<String>, secret_service::Error> {
+            let ss = SecretService::connect(EncryptionType::Dh)?;
+            let found = ss.search_items(attrs())?;
+            let Some(item) = found.unlocked.first().or_else(|| found.locked.first()) else {
+                return Ok(None);
+            };
+            item.ensure_unlocked()?;
+            let bytes = item.get_secret()?;
+            Ok(String::from_utf8(bytes).ok().filter(|s| !s.is_empty()))
+        }
+
         pub fn load() -> Option<String> {
-            let ss = SecretService::connect(EncryptionType::Dh).ok()?;
-            let found = ss.search_items(attrs()).ok()?;
-            let item = found.unlocked.first().or_else(|| found.locked.first())?;
-            item.ensure_unlocked().ok()?;
-            let bytes = item.get_secret().ok()?;
-            String::from_utf8(bytes).ok().filter(|s| !s.is_empty())
+            load_inner().ok().flatten()
         }
 
         /// 存成功返回 true；没有可用的 Secret Service（无 D-Bus、无钥匙环守护
         /// 进程、用户拒绝解锁）时返回 false，由调用方回落到写文件——与 C 侧的
         /// try_store_secret_password 行为一致。
+        fn store_inner(password: &str) -> Result<(), secret_service::Error> {
+            let ss = SecretService::connect(EncryptionType::Dh)?;
+            let collection = ss.get_default_collection()?;
+            collection.ensure_unlocked()?;
+            collection.create_item(LABEL, attrs(), password.as_bytes(), true, "text/plain")?;
+            Ok(())
+        }
+
         pub fn store(password: &str) -> bool {
-            let Ok(ss) = SecretService::connect(EncryptionType::Dh) else {
-                return false;
-            };
-            let Ok(collection) = ss.get_default_collection() else {
-                return false;
-            };
-            if collection.ensure_unlocked().is_err() {
-                return false;
+            store_inner(password).is_ok()
+        }
+
+        fn delete_inner() -> Result<(), secret_service::Error> {
+            let ss = SecretService::connect(EncryptionType::Dh)?;
+            let found = ss.search_items(attrs())?;
+            for item in found.unlocked.iter().chain(found.locked.iter()) {
+                item.delete()?;
             }
-            collection
-                .create_item(LABEL, attrs(), password.as_bytes(), true, "text/plain")
-                .is_ok()
+            Ok(())
         }
 
         pub fn delete() {
-            let Ok(ss) = SecretService::connect(EncryptionType::Dh) else {
-                return;
-            };
-            if let Ok(found) = ss.search_items(attrs()) {
-                for item in found.unlocked.iter().chain(found.locked.iter()) {
-                    let _ = item.delete();
-                }
-            }
+            let _ = delete_inner();
         }
     }
 
@@ -656,7 +664,20 @@ mod linux_config {
     fn migrate_from_legacy_ini() -> Option<String> {
         let legacy = webdav_ini_path();
         let text = fs::read_to_string(&legacy).ok()?;
-        let entries = keyfile::parse(&text, GROUP);
+        // 老 ini 是用 format!("{key}={value}") 直接写的，没有 GKeyFile 转义，
+        // 所以这里不能用 keyfile::parse——它会把密码里的反斜杠序列当转义还原，
+        // 把 pa\sss 这种密码迁移成带空格的错值。
+        let mut entries: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('[') || line.starts_with('#') {
+                continue;
+            }
+            if let Some((key, value)) = line.split_once('=') {
+                entries.insert(key.trim().to_string(), value.trim().to_string());
+            }
+        }
         if entries.is_empty() {
             return None;
         }
