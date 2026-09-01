@@ -114,7 +114,15 @@ jobs:
             V=$(grep -m1 '^version' src-tauri/Cargo.toml | cut -d'"' -f2)
           fi
           BUNDLE_DIR=src-tauri/target/universal-apple-darwin/release/bundle/macos
-          APP=$(ls -d "${BUNDLE_DIR}"/*.app | head -n 1)
+          # tauri.conf.json 的 targets 必须包含 "app"，否则 Tauri 会在打完 dmg
+          # 之后把中间产物 .app 删掉（日志里那句 "Cleaning …/bundle/macos/*.app"），
+          # 这里就找不到东西了。
+          APP=$(ls -d "${BUNDLE_DIR}"/*.app 2>/dev/null | head -n 1)
+          if [ -z "${APP}" ]; then
+            echo "::error::${BUNDLE_DIR} 下没有 .app —— 检查 tauri.conf.json 的 bundle.targets 是否包含 app"
+            ls -la "${BUNDLE_DIR}" 2>/dev/null || true
+            exit 1
+          fi
           tar -czf "${BUNDLE_DIR}/qiwo-companion_${V}_macos-app.tar.gz"             -C "${BUNDLE_DIR}" "$(basename "${APP}")"
           echo "staged: $(basename "${APP}") -> qiwo-companion_${V}_macos-app.tar.gz"
 
