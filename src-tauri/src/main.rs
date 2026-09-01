@@ -57,7 +57,11 @@ impl WebDavConfig {
         } else {
             self.remote_path.trim_matches('/')
         };
-        Some(format!("{}/{}", self.server_url.trim_end_matches('/'), path))
+        Some(format!(
+            "{}/{}",
+            self.server_url.trim_end_matches('/'),
+            path
+        ))
     }
 }
 
@@ -167,8 +171,7 @@ mod dpapi {
         if ok == 0 {
             return None;
         }
-        let enc =
-            unsafe { std::slice::from_raw_parts(out.pb_data, out.cb_data as usize) }.to_vec();
+        let enc = unsafe { std::slice::from_raw_parts(out.pb_data, out.cb_data as usize) }.to_vec();
         unsafe { LocalFree(out.pb_data as *mut c_void) };
         Some(base64::engine::general_purpose::STANDARD.encode(enc))
     }
@@ -236,9 +239,7 @@ fn platform_load() -> WebDavConfig {
                     "password_dpapi" => dpapi_password = Some(value),
                     "device_id" => config.device_id = value,
                     "auto_sync" => auto_sync_on = value.parse::<i64>().unwrap_or(0) != 0,
-                    "sync_interval_minutes" => {
-                        interval_minutes = value.parse().unwrap_or(60)
-                    }
+                    "sync_interval_minutes" => interval_minutes = value.parse().unwrap_or(60),
                     _ => {}
                 }
             }
@@ -298,7 +299,11 @@ fn platform_save(config: &WebDavConfig) -> Result<(), String> {
     set_key(
         &mut lines,
         "auto_sync",
-        if config.auto_sync_minutes > 0 { "1" } else { "0" },
+        if config.auto_sync_minutes > 0 {
+            "1"
+        } else {
+            "0"
+        },
     );
     let interval = if config.auto_sync_minutes > 0 {
         config.auto_sync_minutes
@@ -498,8 +503,7 @@ async fn perform_sync(mode: &str, config: WebDavConfig) -> UiSummary {
                     match std::process::Command::new(&deployer).arg("/sync").status() {
                         Ok(status) if status.success() => UiSummary {
                             ok: true,
-                            text: "已完成完整同步（词库快照导出/合并 + 配置 + 重新部署）"
-                                .into(),
+                            text: "已完成完整同步（词库快照导出/合并 + 配置 + 重新部署）".into(),
                         },
                         Ok(status) => UiSummary {
                             ok: false,
@@ -578,7 +582,10 @@ fn mac_delegate_full_sync() -> Option<UiSummary> {
     if !running {
         return None;
     }
-    match std::process::Command::new(app).arg("--webdav-sync").status() {
+    match std::process::Command::new(app)
+        .arg("--webdav-sync")
+        .status()
+    {
         Ok(status) if status.success() => Some(UiSummary {
             ok: true,
             text: "已通知齐我输入法执行完整同步（后台进行，含词库快照与重新部署）".into(),
@@ -799,7 +806,7 @@ async fn check_update() -> UpdateInfo {
         None => lines.push("助手：尚无正式发布版本".into()),
     }
 
-    // 本机输入法（Linux 暂无版本探测渠道）
+    // 本机输入法（三端都有版本探测渠道了）
     if let Some(tag_prefix) = ime_tag_prefix() {
         match installed_ime_version() {
             Some(installed) => match latest_for(tag_prefix) {
@@ -832,7 +839,7 @@ fn ime_tag_prefix() -> Option<&'static str> {
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        None
+        Some("lin-v")
     }
 }
 
@@ -872,6 +879,20 @@ fn installed_ime_version() -> Option<String> {
 
 #[cfg(all(unix, not(target_os = "macos")))]
 fn installed_ime_version() -> Option<String> {
+    // Windows 读注册表的 DisplayVersion、macOS 读 Info.plist 的 CFBundleVersion，
+    // Linux 上没有等价的注册表或包内元数据——IBus 组件的 <version> 是组件协议
+    // 版本，不是产品版本。所以 qiwo-lin 的 CMake 装一个纯文本文件专门给这里读。
+    //
+    // 顺带一提：在装这个文件之前，引擎编进去的版本一直是上游 ibus-rime 的
+    // 2.0.0，就算读到了也会得出「本地比 lin-v0.1.0 新」。
+    for path in ["/usr/share/qiwo/VERSION", "/usr/local/share/qiwo/VERSION"] {
+        if let Ok(text) = std::fs::read_to_string(path) {
+            let v = text.trim();
+            if !v.is_empty() {
+                return Some(v.to_string());
+            }
+        }
+    }
     None
 }
 
