@@ -770,16 +770,10 @@ async fn check_update() -> UpdateInfo {
     let releases: Vec<Release> = match resp {
         Ok(r) if r.status().is_success() => match r.json().await {
             Ok(v) => v,
-            Err(e) => {
-                return update_err(format!("解析发布列表失败：{e}"))
-            }
+            Err(e) => return update_err(format!("解析发布列表失败：{e}")),
         },
-        Ok(r) => {
-            return update_err(format!("查询失败：HTTP {}", r.status()))
-        }
-        Err(e) => {
-            return update_err(format!("网络错误：{e}"))
-        }
+        Ok(r) => return update_err(format!("查询失败：HTTP {}", r.status())),
+        Err(e) => return update_err(format!("网络错误：{e}")),
     };
     let latest_for = |prefix: &str| {
         releases
