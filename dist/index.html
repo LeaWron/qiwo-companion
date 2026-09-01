@@ -124,26 +124,43 @@ $("probe").onclick = async () => {
   }
 };
 
-$("checkUpdate").onclick = async () => {
+async function runUpdateCheck() {
   setStatus("正在查询最新版本…");
   try {
     const info = await invoke("check_update");
-    if (info.url) {
-      const el = $("status");
-      el.textContent = info.text + "　";
-      el.className = info.ok ? "ok" : "err";
+    setStatus(info.text, info.ok);
+    const el = $("status");
+    if (info.canInstall && info.imeVersion) {
+      // Linux：助手自己就能装完（下载 + pkexec install.sh），不跳浏览器。
+      el.appendChild(document.createTextNode("　"));
+      const b = document.createElement("button");
+      b.textContent = "立即更新";
+      b.onclick = async () => {
+        b.disabled = true;
+        setStatus("正在下载并安装 " + info.imeVersion + "…稍后会弹出授权框，请输入密码。");
+        try {
+          const r = await invoke("install_ime_update", { version: info.imeVersion });
+          setStatus(r.text, r.ok);
+        } catch (e) {
+          setStatus(String(e), false);
+        }
+      };
+      el.appendChild(b);
+    } else if (info.url) {
+      // win/mac：输入法本体托盘的「检查更新」才是一键路径，这里只兜底给链接。
+      el.appendChild(document.createTextNode("　"));
       const a = document.createElement("a");
       a.href = "#";
       a.textContent = "打开下载页";
       a.onclick = (ev) => { ev.preventDefault(); invoke("open_url", { url: info.url }); };
       el.appendChild(a);
-    } else {
-      setStatus(info.text, info.ok);
     }
   } catch (e) {
     setStatus(String(e), false);
   }
-};
+}
+
+$("checkUpdate").onclick = runUpdateCheck;
 
 for (const [id, mode] of [["sync", "sync"], ["push", "push"], ["pull", "pull"]]) {
   $(id).onclick = async () => {
@@ -159,6 +176,12 @@ for (const [id, mode] of [["sync", "sync"], ["push", "push"], ["pull", "pull"]])
 }
 
 init();
+
+// 输入法托盘的「检查更新」是带 --update-ime 拉起助手的，这时直接进更新流程，
+// 用户不用再在界面里找一次按钮——那样就不是「一个按钮完成」了。
+invoke("startup_action")
+  .then((action) => { if (action === "update-ime") runUpdateCheck(); })
+  .catch(() => {});
 </script>
 </body>
 </html>

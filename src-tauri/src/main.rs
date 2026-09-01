@@ -721,12 +721,26 @@ fn redeploy_frontend() -> Result<String, String> {
 
 // ---- 更新检查：查 qiwo-releases 里 companion-v* 的最新版 ----
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct UpdateInfo {
     ok: bool,
     text: String,
     url: Option<String>,
+    /// 能否在助手里一键装完。目前只有 Linux 为真：win/mac 的输入法本体自带
+    /// WinSparkle/Sparkle，托盘那条「检查更新」已经是一键的，助手再实现一遍
+    /// 只会变成第二套更新器。
+    can_install: bool,
+    /// 待安装的输入法版本，一键更新时原样回传给 install_ime_update。
+    ime_version: Option<String>,
+}
+
+fn update_err(text: String) -> UpdateInfo {
+    UpdateInfo {
+        ok: false,
+        text,
+        ..Default::default()
+    }
 }
 
 fn parse_version(s: &str) -> Vec<u64> {
@@ -757,26 +771,14 @@ async fn check_update() -> UpdateInfo {
         Ok(r) if r.status().is_success() => match r.json().await {
             Ok(v) => v,
             Err(e) => {
-                return UpdateInfo {
-                    ok: false,
-                    text: format!("解析发布列表失败：{e}"),
-                    url: None,
-                }
+                return update_err(format!("解析发布列表失败：{e}"))
             }
         },
         Ok(r) => {
-            return UpdateInfo {
-                ok: false,
-                text: format!("查询失败：HTTP {}", r.status()),
-                url: None,
-            }
+            return update_err(format!("查询失败：HTTP {}", r.status()))
         }
         Err(e) => {
-            return UpdateInfo {
-                ok: false,
-                text: format!("网络错误：{e}"),
-                url: None,
-            }
+            return update_err(format!("网络错误：{e}"))
         }
     };
     let latest_for = |prefix: &str| {
@@ -792,27 +794,32 @@ async fn check_update() -> UpdateInfo {
     let mut lines = Vec::new();
     let mut update_url: Option<String> = None;
 
-    // 助手自身
-    let current = normalize_version(env!("CARGO_PKG_VERSION"));
+    // 助手自身。三端的助手都是打包进输入法安装包的（win 的 NSIS 装
+    // qiwo-companion.exe、mac 嵌在 Qiwo.app/Contents/Helpers、lin 装到
+    // /usr/libexec/qiwo），没有独立安装器。所以这里只报版本、不给下载链接：
+    // 原先把 update_url 指到 companion-v* 的发布页，用户点进去只能下到一个
+    // 裸二进制，不知道该放哪，是个死胡同。新版助手随下一次输入法更新送达。
+    let current_str = env!("CARGO_PKG_VERSION");
+    let current = normalize_version(current_str);
     match latest_for("companion-v") {
-        Some((ver, ver_str, url)) if ver > current => {
-            lines.push(format!(
-                "助手：发现新版本 {ver_str}（当前 {}）",
-                env!("CARGO_PKG_VERSION")
-            ));
-            update_url.get_or_insert(url);
-        }
-        Some(_) => lines.push(format!("助手：已是最新（{}）", env!("CARGO_PKG_VERSION"))),
+        Some((ver, ver_str, _)) if ver > current => lines.push(format!(
+            "助手：{current_str}（已发布 {ver_str}，随下次输入法更新一起送达）"
+        )),
+        Some(_) => lines.push(format!("助手：已是最新（{current_str}）")),
         None => lines.push("助手：尚无正式发布版本".into()),
     }
 
     // 本机输入法（三端都有版本探测渠道了）
+    let mut can_install = false;
+    let mut ime_version: Option<String> = None;
     if let Some(tag_prefix) = ime_tag_prefix() {
         match installed_ime_version() {
             Some(installed) => match latest_for(tag_prefix) {
                 Some((ver, ver_str, url)) if ver > normalize_version(&installed) => {
                     lines.push(format!("输入法：发现新版本 {ver_str}（当前 {installed}）"));
                     update_url.get_or_insert(url);
+                    can_install = cfg!(all(unix, not(target_os = "macos")));
+                    ime_version = Some(ver_str);
                 }
                 Some(_) => lines.push(format!("输入法：已是最新（{installed}）")),
                 None => lines.push("输入法：远端暂无本平台的发布".into()),
@@ -825,6 +832,8 @@ async fn check_update() -> UpdateInfo {
         ok: true,
         text: lines.join("\n"),
         url: update_url,
+        can_install,
+        ime_version,
     }
 }
 
@@ -896,6 +905,141 @@ fn installed_ime_version() -> Option<String> {
     None
 }
 
+/// 一键安装输入法更新。
+///
+/// 只有 Linux 真正走这条路：win/mac 的输入法自带 WinSparkle/Sparkle，托盘里
+/// 那条「检查更新」本来就是一键下载安装的，助手不该再造第二套。
+///
+/// Linux 的路径是「下载 tarball → 解包 → pkexec 跑包内 install.sh」。用
+/// pkexec 而不是 sudo，是因为它由 polkit 弹图形授权框——用户全程不碰终端，
+/// 这正是这个功能存在的意义。
+#[tauri::command]
+async fn install_ime_update(version: String) -> UiSummary {
+    match install_ime_update_impl(&version).await {
+        Ok(text) => UiSummary { ok: true, text },
+        Err(text) => UiSummary { ok: false, text },
+    }
+}
+
+#[cfg(not(all(unix, not(target_os = "macos"))))]
+async fn install_ime_update_impl(_version: &str) -> Result<String, String> {
+    Err("本平台的输入法自带更新器：请在输入法托盘菜单里点「检查更新」".into())
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+async fn install_ime_update_impl(version: &str) -> Result<String, String> {
+    use std::io::Write;
+
+    #[derive(Deserialize)]
+    struct Asset {
+        name: String,
+        browser_download_url: String,
+    }
+    #[derive(Deserialize)]
+    struct Release {
+        assets: Vec<Asset>,
+    }
+
+    let tag = format!("lin-v{version}");
+    let client = reqwest::Client::new();
+    let rel: Release = client
+        .get(format!(
+            "https://api.github.com/repos/LeaWron/qiwo-releases/releases/tags/{tag}"
+        ))
+        .header("User-Agent", "qiwo-companion")
+        .send()
+        .await
+        .map_err(|e| format!("查询 {tag} 失败：{e}"))?
+        .error_for_status()
+        .map_err(|e| format!("查询 {tag} 失败：{e}"))?
+        .json()
+        .await
+        .map_err(|e| format!("解析 {tag} 失败：{e}"))?;
+
+    let asset = rel
+        .assets
+        .iter()
+        .find(|a| a.name.ends_with(".tar.gz"))
+        .ok_or_else(|| format!("{tag} 里没有 tar.gz 安装包"))?;
+
+    let bytes = client
+        .get(&asset.browser_download_url)
+        .header("User-Agent", "qiwo-companion")
+        .send()
+        .await
+        .map_err(|e| format!("下载失败：{e}"))?
+        .error_for_status()
+        .map_err(|e| format!("下载失败：{e}"))?
+        .bytes()
+        .await
+        .map_err(|e| format!("下载中断：{e}"))?;
+
+    let work = std::env::temp_dir().join(format!("qiwo-update-{version}"));
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).map_err(|e| format!("建临时目录失败：{e}"))?;
+    let tarball = work.join(&asset.name);
+    {
+        let mut f = std::fs::File::create(&tarball).map_err(|e| format!("写入失败：{e}"))?;
+        f.write_all(&bytes).map_err(|e| format!("写入失败：{e}"))?;
+    }
+
+    // 用系统 tar 而不是引入 tar+flate2 两个 crate：Linux 上 tar 一定在，
+    // 而助手的体积和编译时间是要随每次输入法发布一起分发的。
+    let out = std::process::Command::new("tar")
+        .arg("-xzf")
+        .arg(&tarball)
+        .arg("-C")
+        .arg(&work)
+        .output()
+        .map_err(|e| format!("解包失败（系统没有 tar？）：{e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "解包失败：{}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+
+    let installer = std::fs::read_dir(&work)
+        .map_err(|e| format!("读取解包结果失败：{e}"))?
+        .filter_map(|e| e.ok())
+        .map(|e| e.path().join("install.sh"))
+        .find(|p| p.is_file())
+        .ok_or("安装包里没有 install.sh")?;
+
+    // pkexec 需要绝对路径的可执行文件，所以显式用 /bin/sh 起脚本；
+    // install.sh 靠 dirname "$0" 定位同目录下的 usr/，传绝对路径不影响。
+    let st = std::process::Command::new("pkexec")
+        .arg("/bin/sh")
+        .arg(&installer)
+        .status()
+        .map_err(|e| format!("调用 pkexec 失败（系统没装 polkit？）：{e}"))?;
+    if !st.success() {
+        // 授权框被取消也走这里。给出可自救的命令，而不是让用户对着空错误发呆。
+        return Err(format!(
+            "安装未完成（pkexec 退出码 {}）。可手动执行：sh {}",
+            st.code().unwrap_or(-1),
+            installer.display()
+        ));
+    }
+
+    // install.sh 在 root 下不重启 ibus——那样连的是 root 的会话总线，不是用户的。
+    // 由本进程（普通用户身份）来重启。
+    let _ = std::process::Command::new("ibus").arg("restart").status();
+    let _ = std::fs::remove_dir_all(&work);
+    Ok(format!("已更新到 {version}，并已重启 ibus"))
+}
+
+/// 启动动作。Linux 输入法托盘的「检查更新」是拉起助手并带上 --update-ime，
+/// 让它一进来就直接查更新，用户不用再在界面里找按钮。
+#[tauri::command]
+fn startup_action() -> String {
+    if std::env::args().any(|a| a == "--update-ime") {
+        "update-ime".into()
+    } else {
+        String::new()
+    }
+}
+
 #[tauri::command]
 fn open_url(url: String) -> Result<(), String> {
     if !url.starts_with("https://") {
@@ -939,6 +1083,8 @@ fn main() {
             redeploy,
             rime_dir_display,
             check_update,
+            install_ime_update,
+            startup_action,
             open_url
         ])
         .run(tauri::generate_context!())
