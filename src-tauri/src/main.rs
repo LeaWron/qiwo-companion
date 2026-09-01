@@ -288,6 +288,10 @@ fn platform_save(config: &WebDavConfig) -> Result<(), String> {
             lines.push(format!("{key}={value}"));
         }
     }
+    // 三处调用全在下面的 cfg(windows) 块里（清理明文/密文密码键），定义却没
+    // 设限，于是在 Linux/其他平台上是死代码。之前没人发现是因为助手根本没有
+    // 逐提交 CI，clippy 从来没在 Linux 上跑过。
+    #[cfg(target_os = "windows")]
     fn remove_key(lines: &mut Vec<String>, key: &str) {
         let prefix = format!("{key}=");
         lines.retain(|l| !l.trim_start().starts_with(&prefix));
