@@ -1,6 +1,6 @@
 [package]
 name = "qiwo-companion"
-version = "0.1.2"
+version = "0.1.3"
 edition = "2021"
 description = "Qiwo desktop companion — 齐我输入法桌面伴随应用"
 license = "GPL-3.0-or-later"
