@@ -30,6 +30,9 @@ jobs:
         uses: actions/checkout@v4
         with:
           submodules: recursive
+          # release-notes.sh 要算「上一个 companion-v* tag..本 tag」的提交范围，
+          # 浅克隆里既没有历史也没有其他 tag。
+          fetch-depth: 0
 
       - name: Setup Rust
         run: rustup toolchain install stable --profile minimal
@@ -142,11 +145,17 @@ jobs:
             exit 0
           fi
           VERSION="${GITHUB_REF_NAME#companion-v}"
+          # 发布说明从提交生成（与 win/mac/lin/android 同一份脚本）。此前是一句
+          # 写死的「齐我输入法桌面伴随应用 X（Windows / macOS / Linux）」，用户
+          # 从里面看不出这版改了什么。三个平台 job 各自生成一遍，内容相同。
+          bash tools/release-notes.sh "${GITHUB_REF_NAME}" "${GITHUB_REPOSITORY}" > "${RUNNER_TEMP}/release-notes.md"
+          echo '--- 生成的发布说明 ---'
+          cat "${RUNNER_TEMP}/release-notes.md"
           # 三平台 job 并发发布：create 失败（已存在）则直接 upload
           gh release create "${GITHUB_REF_NAME}" \
             --repo LeaWron/qiwo-releases \
             --title "齐我输入法助手 ${VERSION}" \
-            --notes "齐我输入法桌面伴随应用 ${VERSION}（Windows / macOS / Linux）" \
+            --notes-file "${RUNNER_TEMP}/release-notes.md" \
             2>/dev/null || true
           shopt -s nullglob
           FILES=(src-tauri/target/release/bundle/nsis/qiwo-companion_*.exe \
