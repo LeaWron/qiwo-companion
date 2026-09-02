@@ -44,6 +44,12 @@ fi
 # 后者在给旧 tag 补生成说明时会把范围搞反（win-v0.2.5..win-v0.2.0）。
 prev="$(git tag -l "${prefix}v*" --sort=-v:refname |
         awk -v t="$TAG" 'found { print; exit } $0 == t { found = 1 }' || true)"
+# TAG 还没打（本地试跑）时上面找不到锚点，prev 会是空，范围退成全历史——
+# 预览出来的是建仓以来的所有改动，跟即将发布的这版对不上（companion 0.1.5
+# 预览时冒出了 26 条，实际 10 条）。这时取现存最高的那个 tag 当基线。
+if [ -z "$prev" ] && [ "$TAG_REV" = "HEAD" ]; then
+  prev="$(git tag -l "${prefix}v*" --sort=-v:refname | head -n 1)"
+fi
 
 if [ -n "$prev" ]; then
   range="${prev}..${TAG_REV}"
