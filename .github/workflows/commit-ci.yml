@@ -57,20 +57,23 @@ jobs:
 
       # install_ime_update 的 Linux 实现（下载 tarball + pkexec 装）在
       # Windows/macOS 上被 cfg 掉，只有这个 job 会真正编到它。
+      # --locked：Cargo.lock 已提交（应用类项目本就该提交，否则依赖升级会在
+      # 没改代码时把构建弄红、且发布产物不可复现）。改了 Cargo.toml 却没更新
+      # lock 时在这里直接失败，而不是让 CI 悄悄解析出一套和本机不一样的依赖。
       - name: cargo check
         working-directory: src-tauri
-        run: cargo check --all-targets
+        run: cargo check --locked --all-targets
 
       - name: clippy
         working-directory: src-tauri
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
 
       # keyfile 模块要跟 qiwo-lin 的 C 侧逐字对齐（GKeyFile 的转义规则），
       # 写错的后果是「在助手里配了、引擎看不见」——那种故障只在真机上暴露，
       # 所以这里必须真的跑测试，不能只 check。
       - name: cargo test
         working-directory: src-tauri
-        run: cargo test
+        run: cargo test --locked
 
       - name: rustfmt
         working-directory: src-tauri
