@@ -130,6 +130,23 @@ async function runUpdateCheck() {
     const info = await invoke("check_update");
     setStatus(info.text, info.ok);
     const el = $("status");
+    if (info.companionVersion) {
+      // Windows：助手是单文件便携 exe，可原地自替换后自动重启
+      el.appendChild(document.createTextNode("　"));
+      const sb = document.createElement("button");
+      sb.textContent = "更新助手";
+      sb.onclick = async () => {
+        sb.disabled = true;
+        setStatus("正在下载助手 " + info.companionVersion + "…完成后会自动重启。");
+        try {
+          const r = await invoke("self_update", { version: info.companionVersion });
+          setStatus(r.text, r.ok);
+        } catch (e) {
+          setStatus(String(e), false);
+        }
+      };
+      el.appendChild(sb);
+    }
     if (info.canInstall && info.imeVersion) {
       // Linux：助手自己就能装完（下载 + pkexec install.sh），不跳浏览器。
       el.appendChild(document.createTextNode("　"));

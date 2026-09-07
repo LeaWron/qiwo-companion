@@ -1104,6 +1104,9 @@ struct UpdateInfo {
     can_install: bool,
     /// 待安装的输入法版本，一键更新时原样回传给 install_ime_update。
     ime_version: Option<String>,
+    /// 助手自身可自更新到的版本（Windows：下载便携 exe 原地自替换），
+    /// 回传给 self_update。
+    companion_version: Option<String>,
 }
 
 fn update_err(text: String) -> UpdateInfo {
@@ -1129,9 +1132,16 @@ fn parse_version(s: &str) -> Vec<u64> {
 #[tauri::command]
 async fn check_update() -> UpdateInfo {
     #[derive(Deserialize)]
+    struct ReleaseAsset {
+        name: String,
+        browser_download_url: String,
+    }
+    #[derive(Deserialize)]
     struct Release {
         tag_name: String,
         html_url: String,
+        #[serde(default)]
+        assets: Vec<ReleaseAsset>,
     }
     let resp = reqwest::Client::new()
         .get("https://api.github.com/repos/LeaWron/qiwo-releases/releases?per_page=50")
@@ -1166,10 +1176,20 @@ async fn check_update() -> UpdateInfo {
     // 裸二进制，不知道该放哪，是个死胡同。新版助手随下一次输入法更新送达。
     let current_str = env!("CARGO_PKG_VERSION");
     let current = normalize_version(current_str);
+    let mut companion_version: Option<String> = None;
     match latest_for("companion-v") {
-        Some((ver, ver_str, _)) if ver > current => lines.push(format!(
-            "助手：{current_str}（已发布 {ver_str}，随下次输入法更新一起送达）"
-        )),
+        Some((ver, ver_str, _)) if ver > current => {
+            // Windows 上助手是输入法目录里的单文件便携 exe，可原地自替换；
+            // 其他平台仍随输入法更新送达
+            if cfg!(target_os = "windows") {
+                lines.push(format!("助手：发现新版本 {ver_str}（当前 {current_str}）"));
+                companion_version = Some(ver_str);
+            } else {
+                lines.push(format!(
+                    "助手：{current_str}（已发布 {ver_str}，随下次输入法更新一起送达）"
+                ));
+            }
+        }
         Some(_) => lines.push(format!("助手：已是最新（{current_str}）")),
         None => lines.push("助手：尚无正式发布版本".into()),
     }
@@ -1199,6 +1219,121 @@ async fn check_update() -> UpdateInfo {
         url: update_url,
         can_install,
         ime_version,
+        companion_version,
+    }
+}
+
+/// 助手自更新（Windows）：下载新版便携 exe，把运行中的自己改名让位后写入
+/// 原路径，再以新版重启。无安装器、不动输入法；写目录无权限时提示提权。
+#[tauri::command]
+async fn self_update(version: String) -> UiSummary {
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = version;
+        return UiSummary {
+            ok: false,
+            text: "当前平台的助手随输入法更新送达".into(),
+        };
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if version.is_empty() || !version.chars().all(|c| c.is_ascii_digit() || c == '.') {
+            return UiSummary {
+                ok: false,
+                text: "版本号不合法".into(),
+            };
+        }
+        let url = format!(
+            "https://github.com/LeaWron/qiwo-releases/releases/download/companion-v{version}/qiwo-companion_{version}_portable.exe"
+        );
+        let resp = match reqwest::Client::new()
+            .get(&url)
+            .header("User-Agent", "qiwo-companion")
+            .send()
+            .await
+        {
+            Ok(r) if r.status().is_success() => r,
+            Ok(r) => {
+                return UiSummary {
+                    ok: false,
+                    text: format!("下载失败：HTTP {}（{url}）", r.status()),
+                }
+            }
+            Err(e) => {
+                return UiSummary {
+                    ok: false,
+                    text: format!("网络错误：{e}"),
+                }
+            }
+        };
+        let bytes = match resp.bytes().await {
+            Ok(b) if b.len() > 1024 * 1024 => b,
+            Ok(b) => {
+                return UiSummary {
+                    ok: false,
+                    text: format!("下载内容异常（{} 字节）", b.len()),
+                }
+            }
+            Err(e) => {
+                return UiSummary {
+                    ok: false,
+                    text: format!("下载中断：{e}"),
+                }
+            }
+        };
+        let exe = match std::env::current_exe() {
+            Ok(p) => p,
+            Err(e) => {
+                return UiSummary {
+                    ok: false,
+                    text: format!("定位自身失败：{e}"),
+                }
+            }
+        };
+        // 运行中的 exe 可改名不可覆盖；用带 pid 的唯一名避免残骸冲突
+        // （残骸由下次启动的 cleanup_old_self 清理）
+        let aside = exe.with_file_name(format!(
+            "qiwo-companion-{}.self.old",
+            std::process::id()
+        ));
+        if let Err(e) = std::fs::rename(&exe, &aside) {
+            return UiSummary {
+                ok: false,
+                text: format!("让位失败（写入目录可能需要管理员权限）：{e}"),
+            };
+        }
+        if let Err(e) = std::fs::write(&exe, &bytes) {
+            let _ = std::fs::rename(&aside, &exe);
+            return UiSummary {
+                ok: false,
+                text: format!("写入新版失败已回滚：{e}"),
+            };
+        }
+        let _ = std::process::Command::new(&exe).spawn();
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(800));
+            std::process::exit(0);
+        });
+        UiSummary {
+            ok: true,
+            text: format!("已更新到 {version}，正在重启助手…"),
+        }
+    }
+}
+
+/// 清理历次自更新留下的让位残骸（旧实例已退出，此时可删）。
+fn cleanup_old_self() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let Some(dir) = exe.parent() else { return };
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with("qiwo-companion-") && name.ends_with(".self.old") {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
     }
 }
 
@@ -1438,6 +1573,7 @@ fn register_companion_path() {
 fn register_companion_path() {}
 
 fn main() {
+    cleanup_old_self();
     register_companion_path();
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
@@ -1449,6 +1585,7 @@ fn main() {
             rime_dir_display,
             check_update,
             install_ime_update,
+            self_update,
             startup_action,
             open_url
         ])
