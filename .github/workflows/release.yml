@@ -129,10 +129,14 @@ jobs:
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
+        # artifact 只是附带产物，发布走 gh release 直传；账号 artifact 配额
+        # 撑爆时（曾致三平台 job 全挂）不应拖垮发版
+        continue-on-error: true
         with:
           name: companion-${{ runner.os }}
           path: ${{ matrix.bundles }}
           if-no-files-found: error
+          retention-days: 3
 
       - name: Publish to qiwo-releases
         if: startsWith(github.ref, 'refs/tags/companion-v')
