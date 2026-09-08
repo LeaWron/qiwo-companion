@@ -1479,11 +1479,14 @@ async fn install_ime_update_impl(version: &str) -> Result<String, String> {
     std::fs::create_dir_all(&work).map_err(|e| format!("建临时目录失败：{e}"))?;
     let installer = work.join(&asset.name);
     std::fs::write(&installer, &bytes).map_err(|e| format!("写入安装包失败：{e}"))?;
-    std::process::Command::new(&installer)
+    // 安装器清单要求管理员：CreateProcess 直接 spawn 会报 740（需要提升），
+    // 必须经 ShellExecute（cmd start）才会弹 UAC
+    std::process::Command::new("cmd")
+        .args(["/c", "start", "", &installer.to_string_lossy()])
         .spawn()
         .map_err(|e| format!("启动安装器失败：{e}"))?;
     Ok(format!(
-        "安装器已启动（{}），按提示完成即可；升级免重启",
+        "安装器已启动（{}），请在 UAC 提示中允许，按提示完成即可；升级免重启",
         asset.name
     ))
 }
