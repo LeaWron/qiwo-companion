@@ -1203,7 +1203,8 @@ async fn check_update() -> UpdateInfo {
                 Some((ver, ver_str, url)) if ver > normalize_version(&installed) => {
                     lines.push(format!("输入法：发现新版本 {ver_str}（当前 {installed}）"));
                     update_url.get_or_insert(url);
-                    can_install = cfg!(all(unix, not(target_os = "macos")));
+                    can_install =
+                        cfg!(any(target_os = "windows", all(unix, not(target_os = "macos"))));
                     ime_version = Some(ver_str);
                 }
                 Some(_) => lines.push(format!("输入法：已是最新（{installed}）")),
@@ -1421,9 +1422,70 @@ async fn install_ime_update(version: String) -> UiSummary {
     }
 }
 
-#[cfg(not(all(unix, not(target_os = "macos"))))]
+#[cfg(target_os = "macos")]
 async fn install_ime_update_impl(_version: &str) -> Result<String, String> {
     Err("本平台的输入法自带更新器：请在输入法托盘菜单里点「检查更新」".into())
+}
+
+/// Windows：下载对应 tag 的安装包并启动（NSIS 自行请求 UAC；升级免重启），
+/// 不再让用户跳浏览器手动下载。
+#[cfg(target_os = "windows")]
+async fn install_ime_update_impl(version: &str) -> Result<String, String> {
+    #[derive(Deserialize)]
+    struct Asset {
+        name: String,
+        browser_download_url: String,
+    }
+    #[derive(Deserialize)]
+    struct Release {
+        assets: Vec<Asset>,
+    }
+
+    let tag = format!("win-v{version}");
+    let client = reqwest::Client::new();
+    let rel: Release = client
+        .get(format!(
+            "https://api.github.com/repos/LeaWron/qiwo-releases/releases/tags/{tag}"
+        ))
+        .header("User-Agent", "qiwo-companion")
+        .send()
+        .await
+        .map_err(|e| format!("查询 {tag} 失败：{e}"))?
+        .error_for_status()
+        .map_err(|e| format!("查询 {tag} 失败：{e}"))?
+        .json()
+        .await
+        .map_err(|e| format!("解析 {tag} 失败：{e}"))?;
+    let asset = rel
+        .assets
+        .iter()
+        .find(|a| a.name.ends_with("-installer.exe"))
+        .ok_or_else(|| format!("{tag} 里没有安装包"))?;
+    let bytes = client
+        .get(&asset.browser_download_url)
+        .header("User-Agent", "qiwo-companion")
+        .send()
+        .await
+        .map_err(|e| format!("下载失败：{e}"))?
+        .error_for_status()
+        .map_err(|e| format!("下载失败：{e}"))?
+        .bytes()
+        .await
+        .map_err(|e| format!("下载中断：{e}"))?;
+    if bytes.len() < 1024 * 1024 {
+        return Err(format!("下载内容异常（{} 字节）", bytes.len()));
+    }
+    let work = std::env::temp_dir().join(format!("qiwo-update-{version}"));
+    std::fs::create_dir_all(&work).map_err(|e| format!("建临时目录失败：{e}"))?;
+    let installer = work.join(&asset.name);
+    std::fs::write(&installer, &bytes).map_err(|e| format!("写入安装包失败：{e}"))?;
+    std::process::Command::new(&installer)
+        .spawn()
+        .map_err(|e| format!("启动安装器失败：{e}"))?;
+    Ok(format!(
+        "安装器已启动（{}），按提示完成即可；升级免重启",
+        asset.name
+    ))
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
