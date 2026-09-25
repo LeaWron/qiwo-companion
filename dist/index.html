@@ -4,6 +4,9 @@
 <meta charset="utf-8" />
 <title>齐我输入法助手</title>
 <style>
+  [hidden] { display: none !important; }
+  button:disabled { opacity: .5; cursor: default; }
+  .sub { overflow-wrap: anywhere; }
   :root { color-scheme: light dark; }
   body {
     font-family: "Microsoft YaHei UI", system-ui, sans-serif;
@@ -27,18 +30,52 @@
     white-space: pre-wrap; word-break: break-all;
   }
   #status.ok { color: #2b7a2b; }
+  #status:empty { display: none; }
   #status.err { color: #b33; }
   #status a { color: inherit; }
   .hint { color: gray; font-size: 11px; margin-top: 3px; }
+  #locations { font-size: 11px; color: gray; overflow-wrap: anywhere; margin-bottom: 12px; }
+  #locations summary { cursor: pointer; }
+  #managedPanel { margin-top:24px; border-top:1px solid #aaa6; padding-top:16px; }
+  #managedPanel h2 { font-size:17px; margin:0 0 12px; }
+  #managedPanel h3 { font-size:14px; margin:18px 0 8px; }
+  #managedPanel button { padding:7px 12px; margin:8px 8px 8px 0; }
+  #managedStatus { font-size:13px; margin:12px 0; line-height:1.6; }
+  #managedPlanPaths { max-height:220px; overflow:auto; font-size:12px; overflow-wrap:anywhere; }
+  #managedDevices, #managedFiles { margin-top:12px; }
+  #contentPanel { margin-top: 24px; border-top: 1px solid #aaa6; padding-top: 16px; }
+  #contentPanel h2 { font-size: 17px; margin: 0; }
+  #contentPanel h3 { font-size: 14px; margin: 18px 0 8px; }
+  #contentStatus, #contentWarnings { white-space: pre-wrap; font-size: 13px; margin: 10px 0; }
+  #contentWarnings { color: #a65b16; }
+  #contentSummary { font-size: 13px; line-height: 1.7; white-space: pre-line; }
+  .inventory-list { display: grid; gap: 8px; }
+  .inventory-card { border: 1px solid #aaa6; border-radius: 7px; padding: 10px; overflow-wrap: anywhere; }
+  .inventory-card strong { font-size: 13px; }
+  .inventory-meta { font-size: 12px; opacity: .8; line-height: 1.6; }
+  .inventory-tag { display: inline-block; border: 1px solid #aaa6; border-radius: 4px; font-size: 11px; padding: 1px 5px; margin: 5px 5px 0 0; }
+  .inventory-filters { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .inventory-filters select { width: 100%; padding: 7px; border-radius: 5px; }
+  #contentSearch { margin-bottom: 10px; }
+  #contentMore { width: 100%; margin-top: 10px; }
+  .cleanup-select { display: inline-block; width: auto; margin-right: 8px; }
+  .cleanup-action { width: auto; padding: 5px 10px; margin-top: 8px; }
+  #cleanupPreview { border: 1px solid #aaa6; padding: 12px; margin-top: 16px; border-radius: 7px; }
+  #cleanupDetails { white-space: pre-wrap; font-size: 13px; line-height: 1.7; }
+  #cleanupPaths { max-height: 220px; overflow: auto; font-size: 12px; overflow-wrap: anywhere; }
+  #contentCount { font-size: 12px; margin: 10px 0; }
+
 </style>
 </head>
 <body>
   <h1>WebDAV 同步</h1>
   <div class="sub">配置与各端输入法共用；可从输入法托盘菜单「齐我助手」打开</div>
+  <details id="locations" hidden><summary>查看数据和配置位置</summary><div id="locationPaths"></div></details>
+  <div id="status" role="status"></div>
 
-  <label>服务器地址</label>
+  <label id="serverLabel">服务器地址</label>
   <input id="serverUrl" placeholder="https://dav.example.com" />
-  <label>远端目录</label>
+  <label id="remoteLabel">远端目录</label>
   <input id="remotePath" placeholder="qiwo-rime-sync" />
   <label>用户名</label>
   <input id="username" />
@@ -46,9 +83,9 @@
   <input id="password" type="password" />
   <label>设备 ID</label>
   <input id="deviceId" />
-  <label>自动同步间隔（分钟，0 = 关闭）</label>
+  <label id="autoLabel">自动同步间隔（分钟，0 = 关闭）</label>
   <input id="autoSyncMinutes" type="number" min="0" step="5" />
-  <div class="hint">定时同步词库快照由输入法本体执行（Windows：QiwoServer，改动即时生效；macOS：输入法内建），此处只是它的设置开关</div>
+  <div class="hint" id="autoHint">定时同步词库快照由输入法本体执行（Windows：QiwoServer，改动即时生效；macOS：输入法内建），此处只是它的设置开关</div>
 
   <div class="row">
     <button id="save" class="secondary">保存配置</button>
@@ -63,7 +100,49 @@
   <div class="row">
     <button id="checkUpdate" class="secondary">检查更新</button>
   </div>
-  <div id="status"></div>
+  <div class="hint" id="taskStatus" aria-live="polite" hidden></div>
+  <button id="cancel" class="secondary" hidden disabled>取消当前任务</button>
+  <div class="row"><button id="inspectContent" class="secondary" disabled>管理同步内容</button></div>
+  <section id="contentPanel" hidden aria-labelledby="contentHeading">
+    <h2 id="contentHeading">同步内容</h2>
+    <p class="hint">直接查看现有同步目录。可预览并清理已弃用设备的残留，不迁移文件、不永久停用设备 ID。</p>
+    <div id="contentStatus" role="status" aria-live="polite"></div>
+    <div id="contentWarnings" role="status"></div>
+    <div id="contentSummary"></div>
+    <div id="cleanupOutcome" role="status" style="white-space:pre-wrap"></div>
+    <div id="contentResults" hidden>
+      <h3>设备</h3>
+      <p class="hint">按词库快照目录中的 ID 分组。本机对应当前配置的 ID；历史设备是否仍在使用、最近同步时间均未知。</p>
+      <div id="contentDevices" class="inventory-list"></div>
+      <h3>文件</h3>
+      <label for="contentSearch">搜索文件路径或设备 ID</label>
+      <input id="contentSearch" type="search" placeholder="例如：旧设备 ID、custom.yaml" />
+      <div class="inventory-filters">
+        <div><label for="contentDeviceFilter">设备范围</label><select id="contentDeviceFilter"><option value="">全部设备与公共文件</option></select></div>
+        <div><label for="contentIssueFilter">文件状态</label><select id="contentIssueFilter">
+          <option value="">全部文件</option><option value="attention">待检查</option>
+          <option value="untracked">云端未被清单记录</option><option value="missing-remote">清单记录但云端缺失</option>
+          <option value="excluded">不在当前同步范围</option><option value="local-only">仅本机存在</option>
+        </select></div>
+      </div>
+      <p class="hint">待检查不等于可删除。文件时间不代表设备活跃时间；两端都有文件也不代表内容相同。远端私有目录 .qiwo-sync/、.git/ 不展开，本地只枚举当前同步范围及 sync/，另核对云端已知路径。</p>
+      <div id="contentCount"></div>
+      <button id="previewCleanup" class="secondary cleanup-action" disabled>预览清理所选文件（0）</button>
+      <section id="cleanupPreview" hidden aria-labelledby="cleanupHeading">
+        <h3 id="cleanupHeading">清理预览</h3>
+        <div id="cleanupDetails" role="status"></div>
+        <ul id="cleanupPaths"></ul>
+        <p class="hint">只处理本次预览的文件与目录，先备份到本机，再清理云端与本机缓存，并移除确认为空的目录。不删除本地学习词库，也不会撤销其他设备已经合并的词条。设备 ID 仍可继续同步。</p>
+        <p class="hint">清理期间必须暂停其他设备同步。旧版客户端可能重新上传缓存；恢复旧设备时，仍保留的本地词库可能生成新快照。</p>
+        <label><input id="cleanupPaused" type="checkbox" class="cleanup-select" />我已暂停其他设备同步，并会保持暂停直到本次清理结束</label>
+        <label><input id="cleanupApproved" type="checkbox" class="cleanup-select" />我已核对文件及目录，确认先备份再清理这些弃用残留</label>
+        <button id="executeCleanup" disabled>备份并清理</button>
+        <button id="closeCleanupPreview" class="secondary cleanup-action">关闭预览</button>
+      </section>
+      <div id="contentFiles" class="inventory-list"></div>
+      <button id="contentMore" class="secondary" hidden>显示更多</button>
+    </div>
+  </section>
 
 <script>
 window.onerror = (msg) => {
@@ -76,28 +155,124 @@ const FIELDS = ["serverUrl", "remotePath", "username", "password", "deviceId", "
 
 function readForm() {
   const config = {};
-  for (const f of FIELDS) config[f] = $(f).value.trim();
+  for (const f of FIELDS) config[f] = f === "password" ? $(f).value : $(f).value.trim();
   config.autoSyncMinutes = Math.max(0, parseInt(config.autoSyncMinutes, 10) || 0);
   return config;
 }
 
+let statusRevision = 0;
+let taskOwnsStatus = false;
 function setStatus(text, ok) {
+  statusRevision++;
+  taskOwnsStatus = false;
   const el = $("status");
   el.textContent = text;
   el.className = ok === undefined ? "" : ok ? "ok" : "err";
 }
 
-async function init() {
-  const dir = await invoke("rime_dir_display");
-  document.querySelector(".sub").textContent =
-    "配置保存于 " + dir + "（与各端输入法共用）";
-  const config = await invoke("load_config");
-  for (const f of FIELDS) $(f).value = config[f] ?? "";
+function setTaskStatus(text, ok) {
+  setStatus(text, ok);
+  taskOwnsStatus = true;
 }
 
-$("save").onclick = async () => {
+async function showTaskReply(summary) {
+  if (fcitx && summary.ok) {
+    // Acceptance is still pending work, not a successful completion.
+    setTaskStatus(summary.text);
+    await pollTask();
+  } else {
+    setStatus(summary.text, summary.ok);
+  }
+}
+
+let fcitx = false;
+let ready = false;
+let savedConfig = null;
+let contentBusy = false;
+let pollPending = false;
+const ACTIONS = ["save", "probe", "sync", "push", "pull", "redeploy", "checkUpdate", "inspectContent"];
+for (const id of ACTIONS) $(id).disabled = true;
+const stages = { idle: "尚未开始", management: "正在执行同步内容管理", "preparing-import": "正在核对导入范围", checking: "检查配置", exporting: "导出词典",
+  network: "与 WebDAV 同步中，可以继续输入", "waiting-for-idle": "请完成当前组词，随后合并词典",
+  merging: "合并词典", deploying: "重新部署", "changing-device-id": "正在修改设备 ID 并重新加载输入法", succeeded: "任务完成", failed: "任务失败",
+  cancelling: "正在取消", cancelled: "任务已取消（已传输的文件不会回滚）" };
+const errors = { "invalid-settings": "请检查账号配置和文件权限", "network-failed": "请检查网络、地址及账号权限",
+  "not-configured": "请先保存配置", "composing": "请先完成当前输入", "helper-unavailable": "找不到同步组件",
+  "unsupported-sync-directory": "暂不支持自定义同步目录", "network-timeout": "网络同步超时" };
+async function pollTask() {
+  if (!ready || !fcitx || pollPending) return;
+  pollPending = true;
+  const revision = statusRevision;
   try {
-    await invoke("save_config", { config: readForm() });
+    const result = await invoke("fcitx_status");
+    const busy = !["idle", "succeeded", "failed", "cancelled"].includes(result.state);
+    $("taskStatus").textContent = (stages[result.state] || result.state) +
+      (result.error ? "：" + (errors[result.error] || result.error) : "");
+    // Update the task's waiting message, but preserve newer save/probe/update feedback.
+    // A poll started before a new request must not complete that newer request.
+    if (taskOwnsStatus && revision === statusRevision) {
+      setTaskStatus($("taskStatus").textContent,
+        result.state === "succeeded" ? true : result.state === "failed" ? false : undefined);
+      if (["succeeded", "failed", "cancelled"].includes(result.state)) taskOwnsStatus = false;
+    }
+    for (const id of ["save", "sync", "redeploy"]) $(id).disabled = busy || cleanupBusy;
+    $("cancel").disabled = !busy || result.state === "changing-device-id";
+  } catch (e) {
+    ready = false;
+    for (const id of ACTIONS) $(id).disabled = true;
+    $("cancel").disabled = true;
+    setStatus(String(e), false);
+  } finally { pollPending = false; }
+}
+async function init() {
+  const info = await invoke("frontend_info");
+  fcitx = info.frontend === "fcitx5-rime";
+
+  document.querySelector(".sub").textContent = fcitx
+    ? info.version
+    : "数据目录：" + info.userDir;
+  if (fcitx) {
+    $("locations").hidden = false;
+    $("locationPaths").textContent = "数据目录：" + info.userDir + "；同步配置：" + info.configFile;
+    document.querySelector("h1").textContent = "fcitx5 · WebDAV 同步";
+    $("serverLabel").textContent = "WebDAV 完整同步目录地址";
+    $("serverUrl").placeholder = "https://dav.example.com/qiwo-rime-sync";
+    for (const id of ["remotePath", "remoteLabel", "autoLabel", "autoSyncMinutes", "push", "pull"]) $(id).hidden = true;
+    $("autoHint").textContent = "保存时会应用设备 ID，并迁移同步目录、重新加载输入法。ID 按各端相同规则转为小写安全名称；留空密码可保留已有凭据。";
+    $("password").placeholder = "留空保留已保存的密码或环境变量";
+    $("save").textContent = "保存配置";
+    $("taskStatus").hidden = $("cancel").hidden = false;
+  }
+  const config = await invoke("load_config");
+  for (const f of FIELDS) $(f).value = config[f] ?? "";
+  savedConfig = { ...config };
+  ready = true;
+  for (const id of ACTIONS) $(id).disabled = fcitx && ["push", "pull"].includes(id);
+  if (fcitx) { await pollTask(); setInterval(pollTask, 600); }
+}
+$("cancel").onclick = async () => {
+  try {
+    await invoke("fcitx_cancel");
+    setTaskStatus("已请求取消；正在进行的词典维护结束后会停止，已传输的文件不会回滚");
+    await pollTask();
+  } catch (e) { setStatus(String(e), false); }
+};
+
+async function saveForm() {
+  const config = readForm();
+  await invoke("save_config", { config });
+  if (fcitx) {
+    const info = await invoke("frontend_info");
+    $("deviceId").value = info.deviceId;
+    config.deviceId = info.deviceId;
+  }
+  savedConfig = config;
+  invalidateContent();
+}
+$("save").onclick = async () => {
+  setStatus("正在保存配置…");
+  try {
+    await saveForm();
     setStatus("配置已保存", true);
   } catch (e) {
     setStatus(String(e), false);
@@ -108,7 +283,7 @@ $("redeploy").onclick = async () => {
   setStatus("触发重新部署…");
   try {
     const summary = await invoke("redeploy");
-    setStatus(summary.text, summary.ok);
+    await showTaskReply(summary);
   } catch (e) {
     setStatus(String(e), false);
   }
@@ -183,16 +358,241 @@ for (const [id, mode] of [["sync", "sync"], ["push", "push"], ["pull", "pull"]])
   $(id).onclick = async () => {
     setStatus("同步中…");
     try {
-      await invoke("save_config", { config: readForm() });
+      await saveForm();
       const summary = await invoke("run_sync", { mode, config: readForm() });
-      setStatus(summary.text, summary.ok);
+      await showTaskReply(summary);
     } catch (e) {
       setStatus(String(e), false);
     }
   };
 }
 
-init();
+
+let contentInventory = null;
+let contentLimit = 100;
+let contentRevision = 0;
+let cleanupRevision = 0;
+let cleanupBusy = false, cleanupPlan = null;
+const cleanupSelection = new Set();
+const issueLabels = { untracked: "云端未被清单记录", "missing-remote": "清单记录但云端缺失",
+  excluded: "不在当前同步范围", "local-unknown": "本地状态未知" };
+const categoryLabels = { config: "配置", phrase: "短语", snapshot: "词库快照", metadata: "同步元数据", other: "其他文件" };
+function bytesLabel(value) {
+  if (value === null || value === undefined) return "大小未知";
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let n = value, i = 0;
+  while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+  return (i ? n.toFixed(1) : n) + " " + units[i];
+}
+function dateLabel(value) { return value ? new Date(value).toLocaleString() : "未知"; }
+function contentNode(tag, text, className) {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+function invalidateContent() {
+  contentRevision++;
+  clearCleanup();
+  contentInventory = null;
+  $("contentResults").hidden = true;
+  $("contentSummary").textContent = "";
+  $("contentWarnings").textContent = "";
+  $("contentStatus").textContent = "配置已更新，请重新扫描。";
+}
+function onlyLocal(file) {
+  return file.local && !file.remote && contentInventory.remoteComplete;
+}
+function renderContentFiles() {
+  if (!contentInventory) return;
+  const search = $("contentSearch").value.trim().toLowerCase();
+  const device = $("contentDeviceFilter").value;
+  const issue = $("contentIssueFilter").value;
+  const files = contentInventory.files.filter(file => (!search || file.path.toLowerCase().includes(search)) &&
+    (!device || (device === "shared" ? !file.deviceId : file.deviceId === device.slice(3))) &&
+    (!issue || (issue === "attention" ? file.issues.length > 0 : issue === "local-only" ? onlyLocal(file) : file.issues.includes(issue))));
+  $("contentFiles").replaceChildren();
+  for (const file of files.slice(0, contentLimit)) {
+    const card = contentNode("div", "", "inventory-card");
+    if (selectableForCleanup(file)) {
+      const check = document.createElement("input");
+      check.type = "checkbox"; check.className = "cleanup-select";
+      check.setAttribute("aria-label", "选择文件 " + file.path);
+      check.checked = cleanupSelection.has(file.path);
+      check.disabled = cleanupBusy;
+      check.onchange = () => {
+        if (cleanupBusy) return;
+        cleanupPlan = null;
+        if (check.checked) cleanupSelection.add(file.path); else cleanupSelection.delete(file.path);
+        cleanupRevision++;
+        $("cleanupPreview").hidden = true;
+        updateCleanupCount();
+      };
+      card.appendChild(check);
+    }
+    card.appendChild(contentNode("strong", file.path));
+    const local = file.local ? bytesLabel(file.local.size) :
+      file.issues.includes("local-unknown") || !contentInventory.localComplete ? "未知" : "不存在";
+    const remote = file.remote ? bytesLabel(file.remote.size) : contentInventory.remoteComplete ? "不存在" : "未知";
+    card.appendChild(contentNode("div", "本机：" + local + " · 云端：" + remote, "inventory-meta"));
+    card.appendChild(contentNode("div", "本机文件时间：" + dateLabel(file.local?.modifiedAt) +
+      "；云端文件时间：" + dateLabel(file.remote?.modifiedAt), "inventory-meta"));
+    const tracked = file.tracked === null ? "清单状态未知" : file.tracked ? "清单已记录" : "清单未记录";
+    for (const label of [categoryLabels[file.category] || "其他文件", tracked,
+      ...(file.syncEligible === null ? ["同步范围未知"] : []),
+      ...file.issues.map(code => issueLabels[code] || code)]) card.appendChild(contentNode("span", label, "inventory-tag"));
+    $("contentFiles").appendChild(card);
+  }
+  $("contentCount").textContent = files.length ? "显示 " + Math.min(contentLimit, files.length) + " / " + files.length + " 个文件" : "没有符合筛选条件的文件";
+  $("contentMore").hidden = files.length <= contentLimit;
+}
+function renderContent(inventory) {
+  clearCleanup();
+  contentInventory = inventory;
+  contentLimit = 100;
+  $("contentResults").hidden = false;
+  $("contentWarnings").textContent = inventory.warnings.join("\n");
+  const remoteLabel = { ok: "目录可读", missing: "目录尚未创建", unavailable: "无法读取" };
+  const manifestLabel = { ok: "已读取", missing: "尚未创建", invalid: "无效或不支持", unavailable: "无法读取" };
+  $("contentSummary").textContent = "云端：" + remoteLabel[inventory.remoteStatus] + " · 同步清单：" + manifestLabel[inventory.manifestStatus] +
+    "\n" + inventory.devices.length + " 个设备 ID · " + inventory.files.length + " 个文件 · 本机已统计 " + bytesLabel(inventory.localBytes) +
+    " · 云端已统计 " + bytesLabel(inventory.remoteBytes) +
+    (inventory.unknownRemoteSizes ? "（另有 " + inventory.unknownRemoteSizes + " 个文件大小未知）" : "");
+  $("contentDevices").replaceChildren();
+  const previous = $("contentDeviceFilter").value;
+  $("contentDeviceFilter").replaceChildren();
+  for (const [value, label] of [["", "全部设备与公共文件"], ["shared", "公共文件"]]) {
+    const option = contentNode("option", label); option.value = value;
+    $("contentDeviceFilter").appendChild(option);
+  }
+  for (const device of inventory.devices) {
+    const card = contentNode("div", "", "inventory-card");
+    card.appendChild(contentNode("strong", device.id + (device.isCurrent ? " · 本机配置" : " · 状态未知")));
+    card.appendChild(contentNode("div", device.fileCount + " 个文件 · 本机 " + bytesLabel(device.localBytes) + " · 云端 " + bytesLabel(device.remoteBytes) +
+      (device.unknownRemoteSizes ? "（部分大小未知）" : ""), "inventory-meta"));
+    card.appendChild(contentNode("div", "最近文件修改：" + dateLabel(device.latestFileModifiedAt) + "；最近同步：" + dateLabel(device.lastSyncAt), "inventory-meta"));
+    if (fcitx && !device.isCurrent) {
+      const button = contentNode("button", "预览清理此设备残留", "secondary cleanup-action");
+      button.onclick = () => previewCleanup({ kind: "device", deviceId: device.id });
+      card.appendChild(button);
+    }
+    $("contentDevices").appendChild(card);
+    const option = contentNode("option", device.id); option.value = "id:" + device.id;
+    $("contentDeviceFilter").appendChild(option);
+  }
+  $("contentDeviceFilter").value = previous === "shared" || inventory.devices.some(d => "id:" + d.id === previous) ? previous : "";
+  renderContentFiles();
+}
+$("inspectContent").onclick = async () => {
+  if (!ready || contentBusy || cleanupBusy || !savedConfig) return;
+  contentBusy = true;
+  clearCleanup();
+  const revision = ++contentRevision;
+  $("inspectContent").disabled = true;
+  $("inspectContent").textContent = "扫描中…";
+  $("contentPanel").hidden = false;
+  $("contentPanel").scrollIntoView?.({ behavior: "smooth", block: "start" });
+  $("contentResults").hidden = true;
+  $("contentSummary").textContent = $("contentWarnings").textContent = "";
+  $("contentStatus").textContent = "正在读取云端目录与本机文件信息…";
+  try {
+    const result = await invoke("inspect_sync_content", { config: { ...savedConfig } });
+    if (revision !== contentRevision) return;
+    renderContent(result);
+    $("contentStatus").textContent = (result.localComplete && result.remoteComplete ? "扫描完成" : "扫描结束，结果不完整") +
+      " · " + dateLabel(result.scannedAt) + "。同步期间内容可能变化，可刷新核对。";
+  } catch (error) {
+    if (revision === contentRevision) {
+      contentInventory = null;
+      $("contentStatus").textContent = "扫描失败：" + String(error);
+    }
+  } finally {
+    contentBusy = false;
+    $("inspectContent").disabled = !ready;
+    $("inspectContent").textContent = "刷新同步内容";
+    updateCleanupCount();
+  }
+};
+for (const id of ["contentSearch", "contentDeviceFilter", "contentIssueFilter"]) {
+  $(id).oninput = () => { contentLimit = 100; renderContentFiles(); };
+}
+$("contentMore").onclick = () => { contentLimit += 100; renderContentFiles(); };
+function selectableForCleanup(file) {
+  return fcitx && file.deviceId && file.category !== "metadata" && !file.path.split("/").some(part => part.startsWith(".")) &&
+    !file.path.startsWith("sync/" + contentInventory.currentDeviceId + "/") &&
+    !["installation.yaml", "user.yaml"].includes(file.path);
+}
+function updateCleanupCount() {
+  $("previewCleanup").textContent = "预览清理所选文件（" + cleanupSelection.size + "）";
+  $("previewCleanup").disabled = !cleanupSelection.size || cleanupBusy || contentBusy || !ready;
+}
+function clearCleanup() {
+  cleanupRevision++;
+  cleanupSelection.clear();
+  cleanupPlan = null;
+  $("cleanupApproved").checked = $("cleanupPaused").checked = false;
+  $("executeCleanup").disabled = true;
+  $("cleanupPreview").hidden = true;
+  updateCleanupCount();
+}
+function updateCleanupApproval() {
+  $("executeCleanup").disabled = !ready || !cleanupPlan || cleanupBusy || !$("cleanupPaused").checked || !$("cleanupApproved").checked;
+}
+async function previewCleanup(selection) {
+  if (!fcitx || !ready || cleanupBusy || contentBusy || !contentInventory) return;
+  cleanupBusy = true; cleanupPlan = null;
+  const revision = ++cleanupRevision, contentSnapshot = contentRevision;
+  $("cleanupApproved").checked = $("cleanupPaused").checked = false;
+  updateCleanupCount(); updateCleanupApproval();
+  $("cleanupPreview").hidden = false;
+  $("cleanupDetails").textContent = "正在读取实际文件并核对清理范围…";
+  $("cleanupPaths").replaceChildren();
+  $("cleanupPreview").scrollIntoView?.({ behavior: "smooth", block: "start" });
+  try {
+    const result = await invoke("preview_sync_cleanup", { selection });
+    if (revision !== cleanupRevision || contentSnapshot !== contentRevision) return;
+    cleanupPlan = result;
+    const paths = Object.keys(result.plan.files);
+    const directories = result.plan.directories || [];
+    const remoteBytes = Object.values(result.plan.files).reduce((n, file) => n + (file.remote?.size || 0), 0);
+    $("cleanupDetails").textContent = (selection.kind === "device" ? "拟清理设备残留：" + selection.deviceId : "拟清理所选设备文件") +
+      "\n共 " + paths.length + " 个文件、" + directories.length + " 个候选空目录，云端文件 " + bytesLabel(remoteBytes) + "\n本机备份位置：" + result.backupPath +
+      "\n预览有效期为 30 分钟，执行时再次核对内容；文件变化会停止清理。只移除确认为空的目录，仍有内容的目录会保留。";
+    for (const path of paths) $("cleanupPaths").appendChild(contentNode("li", path));
+    for (const path of directories) $("cleanupPaths").appendChild(contentNode("li", path + "/（仅为空时移除）"));
+  } catch (error) {
+    if (revision === cleanupRevision) $("cleanupDetails").textContent = "无法生成预览：" + String(error);
+  } finally { cleanupBusy = false; updateCleanupCount(); updateCleanupApproval(); }
+}
+$("previewCleanup").onclick = () => previewCleanup({ kind: "files", paths: [...cleanupSelection].sort() });
+$("closeCleanupPreview").onclick = () => { if (cleanupBusy) return; clearCleanup(); };
+$("cleanupPaused").onchange = $("cleanupApproved").onchange = updateCleanupApproval;
+$("executeCleanup").onclick = async () => {
+  if (!ready || cleanupBusy || !cleanupPlan || !$("cleanupPaused").checked || !$("cleanupApproved").checked) return;
+  const id = cleanupPlan.id, revision = cleanupRevision;
+  cleanupBusy = true; cleanupPlan = null;
+  updateCleanupCount(); updateCleanupApproval();
+  $("cleanupPaused").disabled = $("cleanupApproved").disabled = $("closeCleanupPreview").disabled = true;
+  $("cleanupOutcome").textContent = "正在备份并清理，请保持其他设备暂停同步…";
+  try {
+    const result = await invoke("execute_sync_cleanup", { id, otherSyncPaused: true });
+    if (revision !== cleanupRevision) return;
+    $("cleanupOutcome").textContent = "清理完成：云端 " + result.remoteDeleted.length + " 个文件，本机缓存 " + result.localRemoved.length +
+      " 个文件；移除空目录：云端 " + (result.remoteDirectoriesDeleted || []).length + " 个、本机 " + (result.localDirectoriesRemoved || []).length +
+      " 个。\n备份：" + result.backupPath + "\n设备 ID 未停用；本地学习词库未清空。" +
+      ((result.directoriesKept || []).length ? "\n以下目录仍有内容，已保留：\n" + result.directoriesKept.join("\n") : "");
+    $("cleanupPreview").hidden = true;
+  } catch (error) {
+    if (revision === cleanupRevision) $("cleanupOutcome").textContent = String(error) + "\n请等待任务结束后重新扫描，不要重复执行旧预览。";
+  } finally {
+    cleanupBusy = false;
+    $("cleanupPaused").disabled = $("cleanupApproved").disabled = $("closeCleanupPreview").disabled = false;
+    $("cleanupPaused").checked = $("cleanupApproved").checked = false;
+    updateCleanupCount(); updateCleanupApproval();
+  }
+};
+
+init().catch((e) => setStatus(String(e), false));
 
 // 输入法托盘的「检查更新」是带 --update-ime 拉起助手的，这时直接进更新流程，
 // 用户不用再在界面里找一次按钮——那样就不是「一个按钮完成」了。
