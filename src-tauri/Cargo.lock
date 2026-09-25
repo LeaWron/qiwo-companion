@@ -2890,6 +2890,7 @@ version = "0.1.8"
 dependencies = [
  "base64 0.22.1",
  "dirs 5.0.1",
+ "gio",
  "plist",
  "qiwo-sync",
  "reqwest 0.12.28",
@@ -2908,13 +2909,15 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
- "jni",
- "libc",
+ "futures-util",
+ "getrandom 0.3.4",
+ "quick-xml",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
  "sha2",
  "tokio",
+ "tokio-util",
  "walkdir",
 ]
 

@@ -10,6 +10,76 @@ use qiwo_sync::sync_engine::SyncEngine;
 use qiwo_sync::types::{Frontend, SyncMode, SyncRequest};
 use serde::{Deserialize, Serialize};
 
+mod cleanup;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod fcitx;
+
+static FRONTEND_FCITX: OnceLock<bool> = OnceLock::new();
+
+fn is_fcitx() -> bool {
+    *FRONTEND_FCITX.get_or_init(|| false)
+}
+
+fn select_frontend(args: &[String]) -> Result<bool, &'static str> {
+    let selectors: Vec<_> = args
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| a.starts_with("--frontend"))
+        .collect();
+    if selectors.is_empty() {
+        return Ok(false);
+    }
+    if selectors.len() == 1
+        && selectors[0].1 == "--frontend"
+        && args.get(selectors[0].0 + 1).map(String::as_str) == Some("fcitx5-rime")
+        && cfg!(all(unix, not(target_os = "macos")))
+    {
+        return Ok(true);
+    }
+    Err("不支持的输入法启动参数")
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+async fn fcitx_work<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|_| "fcitx5 助手任务异常".into())
+}
+
+#[tauri::command]
+async fn frontend_info() -> Result<serde_json::Value, String> {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if is_fcitx() {
+        let info = fcitx_work(fcitx::info).await??;
+        return serde_json::to_value(info).map_err(|_| "无法读取输入法信息".into());
+    }
+    Ok(
+        serde_json::json!({"frontend": if cfg!(target_os = "linux") { "ibus-rime" } else { "platform-default" },
+        "userDir": rime_user_dir()}),
+    )
+}
+
+#[tauri::command]
+async fn fcitx_status() -> Result<serde_json::Value, String> {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if is_fcitx() {
+        let status = fcitx_work(fcitx::status).await??;
+        return serde_json::to_value(status).map_err(|_| "无法读取同步状态".into());
+    }
+    Err("当前不是 fcitx5 模式".into())
+}
+
+#[tauri::command]
+async fn fcitx_cancel() -> Result<bool, String> {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if is_fcitx() {
+        return fcitx_work(fcitx::cancel).await?;
+    }
+    Err("当前不是 fcitx5 模式".into())
+}
+
 /// 平台默认 Rime 用户目录（D10：沿用 Rime 生态约定，不 Qiwo 化）。
 fn rime_user_dir() -> PathBuf {
     #[cfg(target_os = "windows")]
@@ -51,6 +121,9 @@ impl WebDavConfig {
     fn remote_url(&self) -> Option<String> {
         if self.server_url.trim().is_empty() {
             return None;
+        }
+        if is_fcitx() {
+            return Some(self.server_url.trim().to_owned());
         }
         let path = if self.remote_path.trim().is_empty() {
             "qiwo-rime-sync"
@@ -826,12 +899,20 @@ fn platform_save(config: &WebDavConfig) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn load_config() -> WebDavConfig {
-    platform_load()
+async fn load_config() -> Result<WebDavConfig, String> {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if is_fcitx() {
+        return fcitx_work(fcitx::load).await?;
+    }
+    Ok(platform_load())
 }
 
 #[tauri::command]
-fn save_config(config: WebDavConfig) -> Result<(), String> {
+async fn save_config(config: WebDavConfig) -> Result<(), String> {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if is_fcitx() {
+        return fcitx_work(move || fcitx::save(&config)).await?;
+    }
     platform_save(&config)
 }
 
@@ -850,6 +931,18 @@ fn sync_gate() -> &'static tokio::sync::Mutex<()> {
 }
 
 async fn perform_sync(mode: &str, config: WebDavConfig) -> UiSummary {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if is_fcitx() {
+        if mode != "sync" {
+            return UiSummary {
+                ok: false,
+                text: "fcitx5 使用完整同步，请使用立即同步".into(),
+            };
+        }
+        return fcitx_work(|| fcitx::action("StartWebDavSync"))
+            .await
+            .unwrap_or_else(|text| UiSummary { ok: false, text });
+    }
     let Ok(_guard) = sync_gate().try_lock() else {
         return UiSummary {
             ok: false,
@@ -977,8 +1070,68 @@ async fn run_sync(mode: String, config: WebDavConfig) -> UiSummary {
     perform_sync(&mode, config).await
 }
 
+/// Inventory never calls platform_load/save or the sync engine: those paths
+/// may migrate settings, create directories, change identity or deploy Rime.
+#[tauri::command]
+async fn inspect_sync_content(
+    config: WebDavConfig,
+) -> Result<qiwo_sync::inventory::Inventory, String> {
+    let (config, user_dir) = {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if is_fcitx() {
+            fcitx_work(move || {
+                let info = fcitx::info()?;
+                let mut config = fcitx::probe_config(config)?;
+                config.device_id = info.device_id;
+                Ok::<_, String>((config, info.user_dir))
+            })
+            .await??
+        } else {
+            (config, rime_user_dir())
+        }
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        {
+            (config, rime_user_dir())
+        }
+    };
+    let url = config.remote_url().ok_or("请先保存 WebDAV 连接配置")?;
+    let mut inventory = qiwo_sync::inventory::inspect(
+        &user_dir,
+        &url,
+        &config.username,
+        &config.password,
+        &config.device_id,
+    )
+    .await
+    .map_err(|_| "无法扫描同步内容，请检查连接地址与本机数据目录".to_string())?;
+    if is_fcitx() {
+        // The selected instance runs its own core, which may differ from this
+        // assistant's pinned library. Its D-Bus API does not expose the selector.
+        for file in &mut inventory.files {
+            file.sync_eligible = None;
+            file.issues.retain(|issue| issue != "excluded");
+        }
+        inventory
+            .warnings
+            .push("fcitx5 的同步范围由输入法版本决定，此处不判定文件是否已被排除。".into());
+    }
+    Ok(inventory)
+}
+
 #[tauri::command]
 async fn probe(config: WebDavConfig) -> UiSummary {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let config = if is_fcitx() {
+        match fcitx_work(move || fcitx::probe_config(config))
+            .await
+            .and_then(|v| v)
+        {
+            Ok(config) => config,
+            Err(text) => return UiSummary { ok: false, text },
+        }
+    } else {
+        config
+    };
     let Some(remote_url) = config.remote_url() else {
         return UiSummary {
             ok: false,
@@ -994,7 +1147,11 @@ async fn probe(config: WebDavConfig) -> UiSummary {
         Err(e) => {
             return UiSummary {
                 ok: false,
-                text: format!("{e:#}"),
+                text: if is_fcitx() {
+                    "连接设置无效，请检查地址与账号".into()
+                } else {
+                    format!("{e:#}")
+                },
             }
         }
     };
@@ -1009,7 +1166,11 @@ async fn probe(config: WebDavConfig) -> UiSummary {
         },
         Err(e) => UiSummary {
             ok: false,
-            text: format!("连接失败：{e:#}"),
+            text: if is_fcitx() {
+                "连接失败，请检查地址、网络与账号权限".into()
+            } else {
+                format!("连接失败：{e:#}")
+            },
         },
     }
 }
@@ -1030,13 +1191,27 @@ fn desktop_frontend() -> Frontend {
 }
 
 #[tauri::command]
-fn rime_dir_display() -> String {
-    rime_user_dir().display().to_string()
+async fn rime_dir_display() -> Result<String, String> {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if is_fcitx() {
+        return Ok(fcitx_work(fcitx::info)
+            .await??
+            .user_dir
+            .display()
+            .to_string());
+    }
+    Ok(rime_user_dir().display().to_string())
 }
 
 /// 触发输入法前端重新部署，使同步下来的配置立即生效。
 #[tauri::command]
-fn redeploy() -> UiSummary {
+async fn redeploy() -> UiSummary {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if is_fcitx() {
+        return fcitx_work(|| fcitx::action("QiwoDeploy"))
+            .await
+            .unwrap_or_else(|text| UiSummary { ok: false, text });
+    }
     match redeploy_frontend() {
         Ok(text) => UiSummary { ok: true, text },
         Err(text) => UiSummary { ok: false, text },
@@ -1131,17 +1306,17 @@ fn parse_version(s: &str) -> Vec<u64> {
 
 #[tauri::command]
 async fn check_update() -> UpdateInfo {
-    #[derive(Deserialize)]
-    struct ReleaseAsset {
-        name: String,
-        browser_download_url: String,
+    if is_fcitx() {
+        return UpdateInfo {
+            ok: true,
+            text: "fcitx5 开发试用版：尚未启用更新通道；助手与输入法由试用构建一同更新".into(),
+            ..Default::default()
+        };
     }
     #[derive(Deserialize)]
     struct Release {
         tag_name: String,
         html_url: String,
-        #[serde(default)]
-        assets: Vec<ReleaseAsset>,
     }
     let resp = reqwest::Client::new()
         .get("https://api.github.com/repos/LeaWron/qiwo-releases/releases?per_page=50")
@@ -1203,8 +1378,10 @@ async fn check_update() -> UpdateInfo {
                 Some((ver, ver_str, url)) if ver > normalize_version(&installed) => {
                     lines.push(format!("输入法：发现新版本 {ver_str}（当前 {installed}）"));
                     update_url.get_or_insert(url);
-                    can_install =
-                        cfg!(any(target_os = "windows", all(unix, not(target_os = "macos"))));
+                    can_install = cfg!(any(
+                        target_os = "windows",
+                        all(unix, not(target_os = "macos"))
+                    ));
                     ime_version = Some(ver_str);
                 }
                 Some(_) => lines.push(format!("输入法：已是最新（{installed}）")),
@@ -1231,10 +1408,10 @@ async fn self_update(version: String) -> UiSummary {
     #[cfg(not(target_os = "windows"))]
     {
         let _ = version;
-        return UiSummary {
+        UiSummary {
             ok: false,
             text: "当前平台的助手随输入法更新送达".into(),
-        };
+        }
     }
     #[cfg(target_os = "windows")]
     {
@@ -1293,10 +1470,7 @@ async fn self_update(version: String) -> UiSummary {
         };
         // 运行中的 exe 可改名不可覆盖；用带 pid 的唯一名避免残骸冲突
         // （残骸由下次启动的 cleanup_old_self 清理）
-        let aside = exe.with_file_name(format!(
-            "qiwo-companion-{}.self.old",
-            std::process::id()
-        ));
+        let aside = exe.with_file_name(format!("qiwo-companion-{}.self.old", std::process::id()));
         if let Err(e) = std::fs::rename(&exe, &aside) {
             return UiSummary {
                 ok: false,
@@ -1416,6 +1590,12 @@ fn installed_ime_version() -> Option<String> {
 /// 这正是这个功能存在的意义。
 #[tauri::command]
 async fn install_ime_update(version: String) -> UiSummary {
+    if is_fcitx() {
+        return UiSummary {
+            ok: false,
+            text: "fcitx5 试用版尚不支持在线安装更新".into(),
+        };
+    }
     match install_ime_update_impl(&version).await {
         Ok(text) => UiSummary { ok: true, text },
         Err(text) => UiSummary { ok: false, text },
@@ -1638,13 +1818,29 @@ fn register_companion_path() {
 fn register_companion_path() {}
 
 fn main() {
+    let args: Vec<_> = std::env::args().collect();
+    match select_frontend(&args) {
+        Ok(fcitx) => {
+            let _ = FRONTEND_FCITX.set(fcitx);
+        }
+        Err(error) => {
+            eprintln!("{error}");
+            std::process::exit(2);
+        }
+    }
     cleanup_old_self();
     register_companion_path();
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
+            frontend_info,
+            fcitx_status,
+            fcitx_cancel,
             load_config,
             save_config,
             run_sync,
+            inspect_sync_content,
+            cleanup::preview_sync_cleanup,
+            cleanup::execute_sync_cleanup,
             probe,
             redeploy,
             rime_dir_display,

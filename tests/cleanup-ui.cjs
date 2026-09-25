@@ -1,0 +1,45 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+const html=fs.readFileSync(require('node:path').join(__dirname,'../dist/index.html'),'utf8');
+const script=html.match(/<script>([\s\S]*?)<\/script>/)[1];
+function element(tagName){return {tagName,value:'',textContent:'',children:[],hidden:false,disabled:false,checked:false,setAttribute(k,v){this[k]=v;},appendChild(n){this.children.push(n);},replaceChildren(...n){this.children=n;}};}
+(async()=>{
+ const nodes=new Map([...html.matchAll(/id="([^"]+)"/g)].map(m=>[m[1],element()]));const node=id=>nodes.get(id),calls=[];
+ let error,hold;const path='sync/old/words.userdb.txt';
+ const inventory={currentDeviceId:'current',remoteStatus:'ok',manifestStatus:'ok',localComplete:true,remoteComplete:true,warnings:[],devices:[{id:'current',isCurrent:true,fileCount:1},{id:'old',isCurrent:false,fileCount:1},{id:'empty',isCurrent:false,fileCount:0}],files:[{path,deviceId:'old',category:'snapshot',issues:[],remote:{size:7}}]};
+ const invoke=async(name,args)=>{
+  calls.push([name,args]);
+  if(name==='frontend_info')return {frontend:'fcitx5-rime',userDir:'/fixture',deviceId:'current'};
+  if(name==='load_config')return {serverUrl:'http://fixture/dav',deviceId:'current'};
+  if(name==='fcitx_status')return {state:'idle'};
+  if(name==='startup_action')return '';
+  if(name==='inspect_sync_content')return inventory;
+  if(name==='preview_sync_cleanup'){
+    const result={id:'a'.repeat(64),plan:{files:args.selection.deviceId==='empty'?{}:{[path]:{remote:{size:7}}},directories:['sync/'+(args.selection.deviceId||'old')]},backupPath:'/fixture/backups/a'};
+    if(hold)return new Promise(resolve=>{hold=()=>resolve(result);});return result;
+  }
+  if(name==='execute_sync_cleanup'){
+    if(error)throw Error(error);
+    return {complete:true,remoteDeleted:[path],localRemoved:[],remoteDirectoriesDeleted:['sync/old'],localDirectoriesRemoved:[],directoriesKept:['本机 sync/old/'],backupPath:'/fixture/backups/a'};
+  }
+ };
+ const context=vm.createContext({window:{__TAURI__:{core:{invoke}}},document:{getElementById:node,querySelector:()=>element(),createElement:element},setInterval:()=>{}});
+ vm.runInContext(script,context);await new Promise(setImmediate);
+ assert.equal(nodes.has('openManaged'),false);assert.equal(nodes.has('managedPanel'),false);
+ assert.doesNotMatch(script,/invoke\("managed_/,'no migration bridge remains in shipped UI');
+ await node('inspectContent').onclick();await node('contentDevices').children[1].children.find(n=>n.tagName==='button').onclick();
+ assert.match(node('cleanupDetails').textContent,/拟清理设备残留/);assert.match(node('cleanupDetails').textContent,/本机备份/);
+ assert.equal(node('executeCleanup').disabled,true);await node('executeCleanup').onclick();assert.equal(calls.filter(([n])=>n==='execute_sync_cleanup').length,0);
+ node('cleanupApproved').checked=true;node('cleanupApproved').onchange();assert.equal(node('executeCleanup').disabled,true,'other writers must be paused explicitly');
+ node('cleanupPaused').checked=true;node('cleanupPaused').onchange();assert.equal(node('executeCleanup').disabled,false);
+ await node('executeCleanup').onclick();assert.match(node('cleanupOutcome').textContent,/清理完成/);assert.equal(node('executeCleanup').disabled,true);
+ assert.match(node('cleanupOutcome').textContent,/移除空目录：云端 1/);assert.match(node('cleanupOutcome').textContent,/仍有内容，已保留/);
+ const execution=calls.find(([n])=>n==='execute_sync_cleanup')[1];assert.deepEqual(Object.keys(execution).sort(),['id','otherSyncPaused']);assert.equal(execution.otherSyncPaused,true);
+ await node('executeCleanup').onclick();assert.equal(calls.filter(([n])=>n==='execute_sync_cleanup').length,1,'old plan cannot be replayed');
+ await node('contentDevices').children[1].children.find(n=>n.tagName==='button').onclick();error='文件已变化，备份已保留';node('cleanupPaused').checked=node('cleanupApproved').checked=true;
+ await node('executeCleanup').onclick();assert.match(node('cleanupOutcome').textContent,/重新扫描/);assert.equal(node('executeCleanup').disabled,true);
+ await node('contentDevices').children[2].children.find(n=>n.tagName==='button').onclick();assert.match(node('cleanupDetails').textContent,/0 个文件、1 个候选空目录/);assert.match(node('cleanupPaths').children[0].textContent,/sync\/empty\//);
+ hold=true;const preview=node('contentDevices').children[1].children.find(n=>n.tagName==='button').onclick();await new Promise(setImmediate);vm.runInContext('invalidateContent()',context);hold();await preview;
+ assert.equal(node('cleanupPreview').hidden,true,'settings change discards stale preview');assert.equal(node('executeCleanup').disabled,true);
+ assert.equal(calls.some(([n])=>['run_sync','save_config','redeploy'].includes(n)),false);
+ console.log('PASS: direct cleanup preview, pause + scope confirmations, ID-only execution, no replay, stale-plan handling, no migration UI');
+})().catch(e=>{console.error(e);process.exitCode=1;});

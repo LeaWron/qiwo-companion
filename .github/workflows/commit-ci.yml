@@ -75,6 +75,13 @@ jobs:
         working-directory: src-tauri
         run: cargo test --locked
 
+      - name: 同步内容只读回归
+        run: |
+          node tests/content-ui.cjs
+          node tests/fcitx-ui.cjs
+          node tests/cleanup-ui.cjs
+          cargo test --locked --manifest-path qiwo-sync-core/Cargo.toml -p qiwo-sync --test cleanup --test inventory --test lifecycle --test lifecycle_store --test managed_transfer
+
       - name: rustfmt
         working-directory: src-tauri
         run: cargo fmt --check
@@ -100,7 +107,7 @@ jobs:
           html = io.open('dist/index.html', encoding='utf-8').read()
           rs = io.open('src-tauri/src/main.rs', encoding='utf-8').read()
           handler = re.search(r'generate_handler!\[(.*?)\]', rs, re.S).group(1)
-          registered = {x.strip() for x in handler.split(',') if x.strip()}
+          registered = {x.strip().split("::")[-1] for x in handler.split(',') if x.strip()}
           used = set(re.findall(r'invoke\("([a-z_]+)"', html))
           missing = sorted(used - registered)
           if missing:

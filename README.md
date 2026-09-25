@@ -5,6 +5,16 @@
 以 crate 方式直接链接 `qiwo-sync-core`（子模块），与各端共用同一套同步协议。
 配置文件不是助手自己定的，而是**跟着各平台输入法本体走**，见下。
 
+Linux 默认入口仍为 IBus。开发中的齐我 fcitx5 扩展通过 `--frontend fcitx5-rime`
+显式进入独立模式：从当前 D-Bus 实例读取数据目录、设备 ID 和配置位置，把完整同步
+与重新部署交给输入法执行，并显示进度和取消入口。该模式暂不提供文件级推送/拉取、
+定时同步或在线升级；不会走 `lin-v*` 安装器。需由对应试用窗口启动，详见同工作区
+`qiwo-fcitx5/addon/COMPANION.md`。下文 Linux 分发及更新说明均指原 IBus 版本。
+
+## 当前同步内容管理
+
+采用原目录设备残留清理，不再迁移到新空间。文末提供操作说明。
+
 ## 分发方式
 
 **不单独安装。** 三端的输入法安装包都把助手打包在里面：
@@ -24,6 +34,7 @@
 ## 功能
 
 - ✅ WebDAV 同步配置页 + 手动 同步/推送/拉取（qiwo-sync 引擎直连）
+- ✅ 同步内容只读盘点：设备 ID 分组、文件搜索与筛选、本机/云端占用和残留提示
 - ✅ 触发前端重新部署（Windows 调 `QiwoDeployer /deploy`、macOS 调 `Qiwo --reload`、Linux `ibus restart`）
 - ✅ 更新检查：同时查助手（`companion-v*`）与本机输入法（`win-v*` / `mac-v*` / `lin-v*`）
 - ✅ **Linux 一键更新输入法**：下载 tarball → 解包 → `pkexec` 提权跑 `install.sh` → 重启 ibus，
@@ -84,3 +95,23 @@ cargo tauri dev   # 或 cd src-tauri && cargo run
 - `commit-ci.yml`：所有分支（tag 除外），只跑 ubuntu，`cargo check` + clippy + rustfmt + 上面两项前端检查。
   `install_ime_update` 的 Linux 实现在 Windows/macOS 上被 `cfg` 掉，只有这个 job 会真正编到它。
 - `release.yml`：只在 `companion-v*` tag 上跑，windows + macOS + ubuntu 三 OS 打包并发布到 qiwo-releases。
+
+## 同步内容管理与设备残留清理
+
+Fcitx5 模式通过 `qiwo-companion --frontend fcitx5-rime` 连接原生引擎。系统版使用当前桌面会话和正式 Rime 目录；开发试用版使用其指定实例。更新后重新打开助手，在「管理同步内容」扫描原目录，
+选择弃用设备的「预览清理此设备残留」，核对文件和备份位置，暂停其他设备同步，勾选确认后执行。
+不修改同步地址；不创建 `.qiwo-managed-v2/`，不执行旧迁移任务。
+
+更新后的客户端仅上传本机的 `sync/<本机ID>/` 快照。已从云端移除的他机缓存会在下次
+拉取/同步时先备份再清除。原设备保留本地词库，使用原 ID 即可重新同步，不需要解禁。
+已安装的旧客户端必须更新后才能获得这条规则；否则仍可能把旧缓存上传回来。
+
+本机备份在 Rime 用户目录 `.qiwo-sync/cleanup-backups/`。文件变化或部分失败后请重新扫描，
+不能重放旧任务；清理范围内的空目录一并移除，非空目录保留，不清空学习词库。执行功能目前仅接入 fcitx5，其他平台保持只读。
+详见 [设备残留清理说明](qiwo-sync-core/docs/device-residual-cleanup.md)。
+
+扫描显示本机、云端及清单状态，可按设备、路径和异常状态筛选；文件时间不代表设备是否活跃。
+当前设备与公共配置不可清理，盘点不完整时不能执行。清理要求其他设备暂停同步，服务器条件写入仅作为附加检查。
+
+验证：`node tests/content-ui.cjs`、`node tests/cleanup-ui.cjs`、`node tests/fcitx-ui.cjs`，
+以及共享核心 `cargo test -p qiwo-sync --test cleanup --test inventory`。
