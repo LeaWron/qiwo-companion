@@ -121,3 +121,9 @@ Fcitx5 模式通过 `qiwo-companion --frontend fcitx5-rime` 连接原生引擎�
 系统设置窗口会自动检查独立的 `fcitx5-v*` 正式通道。Linux Fcitx5 模式通过 root 所有的 `/usr/bin/qiwo-fcitx5-update` 用户态组件完成下载校验、词库备份、系统授权安装和输入法恢复，随后重新打开助手以重新绑定新实例。更新期间暂停原生同步状态轮询，避免服务重启时将正常升级误报为断开。
 
 系统组件从 `qiwo-fcitx5 0.1.2` 起分发；隔离运行的助手不能安装系统更新。UI 回归为 `node tests/update-ui.cjs`，覆盖自动检查、未保存配置、进度、取消授权、重启与失败重试。
+
+## 统一助手发布基线
+
+助手使用一条 `companion-v*` 版本线，各平台编译同一提交。三端构建均成功、必需的 Windows 便携程序 / macOS app / Linux deb 均上传并校验后，才公开通用版本；`companion-manifest.json` 记录统一版本、源码提交和附件 SHA-256。中间产物保持草稿，不能进入更新和打包渠道。
+
+各输入法在 `companion.lock.json` 固定通用版本与源码提交，用 `tools/companion_release.py fetch` 下载并验证，禁止各自取“最新”。Fcitx5 因发行版依赖需要从同一提交重新编译，但正式发布前必须核对同版本通用发布清单。界面分别显示助手版本和输入法版本；Fcitx5 检查更新同时报告通用助手状态，安装仍由输入法整包完成。

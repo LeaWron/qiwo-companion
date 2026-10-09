@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: companion-release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
     strategy:
@@ -73,6 +77,10 @@ jobs:
             exit 1
           fi
 
+      - name: Shared release contracts
+        shell: bash
+        run: python3 -m unittest discover -s tests -p 'test_companion_release.py' -v
+
       - name: Build
         shell: bash
         run: |
@@ -80,9 +88,9 @@ jobs:
           rm -rf src-tauri/target/release/bundle \
                  src-tauri/target/universal-apple-darwin/release/bundle
           if [[ "${RUNNER_OS}" == "macOS" ]]; then
-            tauri build --target universal-apple-darwin
+            tauri build --target universal-apple-darwin -- --locked
           else
-            tauri build
+            tauri build -- --locked
           fi
 
       - name: Stage portable exe (Windows)
@@ -138,15 +146,15 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-      - name: Publish to qiwo-releases
+      - name: Stage shared release draft
         if: startsWith(github.ref, 'refs/tags/companion-v')
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.QIWO_RELEASES_TOKEN }}
         run: |
           if [[ -z "${GH_TOKEN}" ]]; then
-            echo "未配置 QIWO_RELEASES_TOKEN，跳过自动发布（产物已上传为 artifact，可在本机用 gh 下载后发布）"
-            exit 0
+            echo "::error::Missing shared release publishing credentials"
+            exit 1
           fi
           VERSION="${GITHUB_REF_NAME#companion-v}"
           # 发布说明从提交生成（与 win/mac/lin/android 同一份脚本）。此前是一句
@@ -155,12 +163,13 @@ jobs:
           bash tools/release-notes.sh "${GITHUB_REF_NAME}" "${GITHUB_REPOSITORY}" > "${RUNNER_TEMP}/release-notes.md"
           echo '--- 生成的发布说明 ---'
           cat "${RUNNER_TEMP}/release-notes.md"
-          # 三平台 job 并发发布：create 失败（已存在）则直接 upload
+          # All platform assets remain hidden until the full matrix succeeds.
           gh release create "${GITHUB_REF_NAME}" \
             --repo LeaWron/qiwo-releases \
-            --title "齐我输入法助手 ${VERSION}" \
+            --draft --latest=false --title "齐我输入法助手 ${VERSION}" \
             --notes-file "${RUNNER_TEMP}/release-notes.md" \
             2>/dev/null || true
+          test "$(gh release view "${GITHUB_REF_NAME}" --repo LeaWron/qiwo-releases --json isDraft --jq .isDraft)" = true
           shopt -s nullglob
           FILES=(src-tauri/target/release/bundle/nsis/qiwo-companion_*.exe \
                  src-tauri/target/universal-apple-darwin/release/bundle/dmg/qiwo-companion_*.dmg \
@@ -173,3 +182,21 @@ jobs:
           fi
           gh release upload "${GITHUB_REF_NAME}" "${FILES[@]}" \
             --repo LeaWron/qiwo-releases --clobber
+
+  publish:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/companion-v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Finalize complete shared assistant release
+        env:
+          GH_TOKEN: ${{ secrets.QIWO_RELEASES_TOKEN }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#companion-v}"
+          python3 tools/companion_release.py manifest --version "$VERSION" \
+            --source "$GITHUB_SHA" --output "$RUNNER_TEMP/companion-manifest.json"
+          gh release upload "$GITHUB_REF_NAME" "$RUNNER_TEMP/companion-manifest.json" \
+            --repo LeaWron/qiwo-releases
+          gh release edit "$GITHUB_REF_NAME" --repo LeaWron/qiwo-releases \
+            --draft=false --prerelease=false --latest=false

@@ -56,6 +56,7 @@ async fn frontend_info() -> Result<serde_json::Value, String> {
     if is_fcitx() {
         let info = fcitx_work(fcitx::info).await??;
         let mut result = serde_json::to_value(info).map_err(|_| "无法读取输入法信息")?;
+        result["companionVersion"] = serde_json::json!(env!("CARGO_PKG_VERSION"));
         result["systemInstall"] = serde_json::json!(fcitx_update::installed_context());
         if let Some(local) = fcitx_update::local() {
             result["packageVersion"] = local["packageVersion"].clone();
@@ -64,7 +65,8 @@ async fn frontend_info() -> Result<serde_json::Value, String> {
     }
     Ok(
         serde_json::json!({"frontend": if cfg!(target_os = "linux") { "ibus-rime" } else { "platform-default" },
-        "userDir": rime_user_dir()}),
+        "userDir": rime_user_dir(), "companionVersion": env!("CARGO_PKG_VERSION"),
+        "imeVersion": installed_ime_version()}),
     )
 }
 
@@ -1274,7 +1276,7 @@ fn redeploy_frontend() -> Result<String, String> {
 
 // ---- 更新检查：查 qiwo-releases 里 companion-v* 的最新版 ----
 
-#[derive(Debug, Serialize, Default)]
+#[derive(Clone, Debug, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct UpdateInfo {
     ok: bool,
@@ -1311,18 +1313,65 @@ fn parse_version(s: &str) -> Vec<u64> {
         .collect()
 }
 
+fn update_check_failure(bundled: Option<UpdateInfo>, text: String) -> UpdateInfo {
+    match bundled {
+        Some(mut info) => {
+            info.text = format!(
+                "助手：{}（通用版本检查失败：{}）\n{}",
+                env!("CARGO_PKG_VERSION"),
+                text,
+                info.text
+            );
+            info
+        }
+        None => update_err(text),
+    }
+}
+
+#[cfg(test)]
+mod shared_update_tests {
+    use super::*;
+    #[test]
+    fn common_lookup_failure_keeps_valid_package_update() {
+        let info = update_check_failure(
+            Some(UpdateInfo {
+                ok: true,
+                text: "package update".into(),
+                can_install: true,
+                ime_version: Some("0.1.4".into()),
+                ..Default::default()
+            }),
+            "offline".into(),
+        );
+        assert!(info.ok && info.can_install);
+        assert_eq!(info.ime_version.as_deref(), Some("0.1.4"));
+        assert!(info.text.contains("通用版本检查失败") && info.text.contains("package update"));
+        assert!(!update_check_failure(None, "offline".into()).ok);
+    }
+}
+
 #[tauri::command]
 async fn check_update() -> UpdateInfo {
     #[cfg(all(unix, not(target_os = "macos")))]
-    if is_fcitx() {
-        return fcitx_work(fcitx_update::check)
-            .await
-            .unwrap_or_else(update_err);
-    }
+    let bundled_update = if is_fcitx() {
+        Some(
+            fcitx_work(fcitx_update::check)
+                .await
+                .unwrap_or_else(update_err),
+        )
+    } else {
+        None
+    };
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    let bundled_update: Option<UpdateInfo> = None;
     #[derive(Deserialize)]
     struct Release {
         tag_name: String,
         html_url: String,
+        #[serde(default)]
+        draft: bool,
+        #[serde(default)]
+        prerelease: bool,
     }
     let resp = reqwest::Client::new()
         .get("https://api.github.com/repos/LeaWron/qiwo-releases/releases?per_page=50")
@@ -1332,14 +1381,19 @@ async fn check_update() -> UpdateInfo {
     let releases: Vec<Release> = match resp {
         Ok(r) if r.status().is_success() => match r.json().await {
             Ok(v) => v,
-            Err(e) => return update_err(format!("解析发布列表失败：{e}")),
+            Err(e) => {
+                return update_check_failure(bundled_update, format!("解析发布列表失败：{e}"))
+            }
         },
-        Ok(r) => return update_err(format!("查询失败：HTTP {}", r.status())),
-        Err(e) => return update_err(format!("网络错误：{e}")),
+        Ok(r) => {
+            return update_check_failure(bundled_update, format!("查询失败：HTTP {}", r.status()))
+        }
+        Err(e) => return update_check_failure(bundled_update, format!("网络错误：{e}")),
     };
     let latest_for = |prefix: &str| {
         releases
             .iter()
+            .filter(|r| !r.draft && !r.prerelease)
             .filter_map(|r| {
                 r.tag_name
                     .strip_prefix(prefix)
@@ -1373,6 +1427,11 @@ async fn check_update() -> UpdateInfo {
         }
         Some(_) => lines.push(format!("助手：已是最新（{current_str}）")),
         None => lines.push("助手：尚无正式发布版本".into()),
+    }
+
+    if let Some(mut info) = bundled_update {
+        info.text = format!("{}\n{}", lines.join("\n"), info.text);
+        return info;
     }
 
     // 本机输入法（三端都有版本探测渠道了）

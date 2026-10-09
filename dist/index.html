@@ -238,9 +238,10 @@ async function init() {
   fcitx = info.frontend === "fcitx5-rime";
   systemInstalled = !!info.systemInstall;
 
+  const assistantVersion = info.companionVersion || "未知";
   document.querySelector(".sub").textContent = fcitx
-    ? (info.packageVersion ? "齐我 Fcitx5 " + info.packageVersion : info.version)
-    : "数据目录：" + info.userDir;
+    ? "齐我助手 " + assistantVersion + " · Fcitx5 " + (info.packageVersion || info.version)
+    : "齐我助手 " + assistantVersion + (info.imeVersion ? " · 输入法 " + info.imeVersion : "") + "；数据目录：" + info.userDir;
   if (fcitx) {
     $("locations").hidden = false;
     $("locationPaths").textContent = "数据目录：" + info.userDir + "；同步配置：" + info.configFile;
