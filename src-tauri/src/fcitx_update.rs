@@ -105,10 +105,31 @@ pub fn restart(app: &tauri::AppHandle) -> Result<(), String> {
     {
         return Err("更新尚未完成，不能重新打开助手".into());
     }
-    Command::new(LAUNCHER)
-        .arg("--update-result")
-        .spawn()
+    // A child in the old desktop service would be killed when that service exits.
+    let mut launch = Command::new("/usr/bin/systemd-run");
+    launch.args(["--user", "--quiet", "--collect", "--property=Type=exec"]);
+    for name in [
+        "DISPLAY",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "XDG_RUNTIME_DIR",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "GTK_IM_MODULE",
+        "QT_IM_MODULE",
+        "XMODIFIERS",
+    ] {
+        if let Ok(value) = std::env::var(name) {
+            launch.arg(format!("--setenv={name}={value}"));
+        }
+    }
+    let result = launch
+        .args([LAUNCHER, "--update-result"])
+        .status()
         .map_err(|_| "无法重新打开助手，请从系统菜单打开".to_string())?;
+    if !result.success() {
+        return Err("无法重新打开助手，请从系统菜单打开".into());
+    }
     app.exit(0);
     Ok(())
 }
