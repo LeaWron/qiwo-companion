@@ -1,0 +1,57 @@
+name: Finalize verified shared assistant
+on:
+  workflow_dispatch:
+    inputs:
+      source_run:
+        description: Completed shared release run with three successful platform builds
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Verify existing platform builds and source tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.source_run }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess
+          run = os.environ['SOURCE_RUN']
+          if not re.fullmatch(r'[0-9]+', run):
+              raise SystemExit('Invalid source run')
+          def api(path):
+              return json.loads(subprocess.check_output(['gh', 'api', 'repos/' + os.environ['GITHUB_REPOSITORY'] + path], text=True))
+          meta = api('/actions/runs/' + run)
+          tag = meta['head_branch']
+          if meta['status'] != 'completed' or meta['path'] != '.github/workflows/release.yml' or not re.fullmatch(r'companion-v\d+\.\d+\.\d+', tag):
+              raise SystemExit('Source must be a completed tagged shared release build')
+          jobs = api('/actions/runs/' + run + '/jobs?per_page=100')['jobs']
+          builds = [job for job in jobs if job['name'].startswith('build (')]
+          if len(builds) != 3 or any(job['conclusion'] != 'success' for job in builds):
+              raise SystemExit('All three platform builds must have succeeded')
+          if any(not any(platform in job['name'] for job in builds) for platform in ('windows-latest', 'macos-latest', 'ubuntu-latest')):
+              raise SystemExit('Required platform build is missing')
+          source = meta['head_sha']
+          resolved = subprocess.check_output(['git', 'rev-parse', tag + '^{commit}'], text=True).strip()
+          conf = json.loads(subprocess.check_output(['git', 'show', source + ':src-tauri/tauri.conf.json'], text=True))
+          if resolved != source or conf['version'] != tag.removeprefix('companion-v'):
+              raise SystemExit('Source version or immutable tag differs from verified build')
+          with open(os.environ['GITHUB_ENV'], 'a') as output:
+              output.write('SOURCE_TAG=' + tag + '\nSOURCE_SHA=' + source + '\n')
+          print('Verified all platform builds from', source)
+          PY
+      - name: Finalize existing draft
+        env:
+          GH_TOKEN: ${{ secrets.QIWO_RELEASES_TOKEN }}
+        run: |
+          python3 tools/companion_release.py manifest --version "${SOURCE_TAG#companion-v}" \
+            --source "$SOURCE_SHA" --output "$RUNNER_TEMP/companion-manifest.json"
+          gh release upload "$SOURCE_TAG" "$RUNNER_TEMP/companion-manifest.json" --repo LeaWron/qiwo-releases
+          gh release edit "$SOURCE_TAG" --repo LeaWron/qiwo-releases --draft=false --prerelease=false --latest=false

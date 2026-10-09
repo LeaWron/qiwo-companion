@@ -125,7 +125,12 @@ def main():
     fetch.add_argument('--output', required=True, type=Path)
     args = parser.parse_args()
     if args.command == 'manifest':
-        release = json.loads(subprocess.check_output(['gh', 'api', f'repos/{REPOSITORY}/releases/tags/companion-v{args.version}'], text=True))
+        # A draft's tag may not exist until publication. gh release view finds
+        # drafts by their intended tag instead of calling the public tag endpoint.
+        view = json.loads(subprocess.check_output(['gh', 'release', 'view', 'companion-v' + args.version,
+            '--repo', REPOSITORY, '--json', 'tagName,isDraft,isPrerelease,assets'], text=True))
+        release = {'tag_name': view['tagName'], 'draft': view['isDraft'],
+                   'prerelease': view['isPrerelease'], 'assets': view['assets']}
         args.output.write_text(json.dumps(build_manifest(args.version, args.source, release), indent=2) + '\n')
     else:
         print(download(json.loads(args.lock.read_text()), args.platform, args.output))
