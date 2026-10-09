@@ -28,7 +28,7 @@ Linux 默认入口仍为 IBus。开发中的齐我 fcitx5 扩展通过 `--fronte
 各端从输入法的托盘/面板菜单「齐我助手」拉起。`companion-v*` 这个发布通道只是
 给各端打包时取用裸产物，用户不需要去下载。
 
-因此助手自身没有独立的更新渠道——新版助手随下一次输入法更新一起送达。
+助手使用统一的 `companion-v*` 更新渠道。Windows 支持助手自身原地更新；macOS / Linux 的安装动作仍随输入法整包完成。
 「检查更新」会照实报告助手版本，但可点的更新动作永远落在输入法上。
 
 ## 功能
@@ -126,4 +126,4 @@ Fcitx5 模式通过 `qiwo-companion --frontend fcitx5-rime` 连接原生引擎�
 
 助手使用一条 `companion-v*` 版本线，各平台编译同一提交。三端构建均成功、必需的 Windows 便携程序 / macOS app / Linux deb 均上传并校验后，才公开通用版本；`companion-manifest.json` 记录统一版本、源码提交和附件 SHA-256。中间产物保持草稿，不能进入更新和打包渠道。
 
-各输入法在 `companion.lock.json` 固定通用版本与源码提交，用 `tools/companion_release.py fetch` 下载并验证，禁止各自取“最新”。Fcitx5 因发行版依赖需要从同一提交重新编译，但正式发布前必须核对同版本通用发布清单。界面分别显示助手版本和输入法版本；Fcitx5 检查更新同时报告通用助手状态，安装仍由输入法整包完成。
+Windows、macOS、IBus 在 `companion.lock.json` 固定通用版本与源码提交，Fcitx5 在 `sources.lock.json` 固定相同基线；用 `tools/companion_release.py fetch` 下载并验证，禁止各自取“最新”。Fcitx5 因发行版依赖需要从同一提交重新编译，但正式发布前必须核对同版本通用发布清单。界面分别显示助手版本和输入法版本；Fcitx5 检查更新同时报告通用助手状态，安装仍由输入法整包完成。

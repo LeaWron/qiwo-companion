@@ -1,2 +1,5 @@
 src-tauri/target/
 src-tauri/gen/
+
+# Shared release contract tests
+__pycache__/
