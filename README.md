@@ -115,3 +115,9 @@ Fcitx5 模式通过 `qiwo-companion --frontend fcitx5-rime` 连接原生引擎�
 
 验证：`node tests/content-ui.cjs`、`node tests/cleanup-ui.cjs`、`node tests/fcitx-ui.cjs`，
 以及共享核心 `cargo test -p qiwo-sync --test cleanup --test inventory`。
+
+## Fcitx5 应用内更新
+
+系统设置窗口会自动检查独立的 `fcitx5-v*` 正式通道。Linux Fcitx5 模式通过 root 所有的 `/usr/bin/qiwo-fcitx5-update` 用户态组件完成下载校验、词库备份、系统授权安装和输入法恢复，随后重新打开助手以重新绑定新实例。更新期间暂停原生同步状态轮询，避免服务重启时将正常升级误报为断开。
+
+系统组件从 `qiwo-fcitx5 0.1.2` 起分发；隔离运行的助手不能安装系统更新。UI 回归为 `node tests/update-ui.cjs`，覆盖自动检查、未保存配置、进度、取消授权、重启与失败重试。

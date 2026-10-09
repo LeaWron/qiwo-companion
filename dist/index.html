@@ -186,26 +186,35 @@ async function showTaskReply(summary) {
 }
 
 let fcitx = false;
+let systemInstalled = false;
 let ready = false;
 let savedConfig = null;
+let savedFormSnapshot = null;
 let contentBusy = false;
 let pollPending = false;
+let updateBusy = false;
+let updateStartedAt = 0;
+let updateTarget = '';
+let updateButton = null;
+let nativeBusy = false;
 const ACTIONS = ["save", "probe", "sync", "push", "pull", "redeploy", "checkUpdate", "inspectContent"];
 for (const id of ACTIONS) $(id).disabled = true;
 const stages = { idle: "尚未开始", management: "正在执行同步内容管理", "preparing-import": "正在核对导入范围", checking: "检查配置", exporting: "导出词典",
   network: "与 WebDAV 同步中，可以继续输入", "waiting-for-idle": "请完成当前组词，随后合并词典",
   merging: "合并词典", deploying: "重新部署", "changing-device-id": "正在修改设备 ID 并重新加载输入法", succeeded: "任务完成", failed: "任务失败",
-  cancelling: "正在取消", cancelled: "任务已取消（已传输的文件不会回滚）" };
+  updating: "正在安装输入法更新", cancelling: "正在取消", cancelled: "任务已取消（已传输的文件不会回滚）" };
 const errors = { "invalid-settings": "请检查账号配置和文件权限", "network-failed": "请检查网络、地址及账号权限",
   "not-configured": "请先保存配置", "composing": "请先完成当前输入", "helper-unavailable": "找不到同步组件",
   "unsupported-sync-directory": "暂不支持自定义同步目录", "network-timeout": "网络同步超时" };
 async function pollTask() {
-  if (!ready || !fcitx || pollPending) return;
+  if (!ready || !fcitx || pollPending || updateBusy) return;
   pollPending = true;
   const revision = statusRevision;
   try {
     const result = await invoke("fcitx_status");
     const busy = !["idle", "succeeded", "failed", "cancelled"].includes(result.state);
+    nativeBusy = busy;
+    if (updateButton) updateButton.disabled = busy || cleanupBusy;
     $("taskStatus").textContent = (stages[result.state] || result.state) +
       (result.error ? "：" + (errors[result.error] || result.error) : "");
     // Update the task's waiting message, but preserve newer save/probe/update feedback.
@@ -216,7 +225,7 @@ async function pollTask() {
       if (["succeeded", "failed", "cancelled"].includes(result.state)) taskOwnsStatus = false;
     }
     for (const id of ["save", "sync", "redeploy"]) $(id).disabled = busy || cleanupBusy;
-    $("cancel").disabled = !busy || result.state === "changing-device-id";
+    $("cancel").disabled = !busy || ["changing-device-id", "updating"].includes(result.state);
   } catch (e) {
     ready = false;
     for (const id of ACTIONS) $(id).disabled = true;
@@ -227,14 +236,15 @@ async function pollTask() {
 async function init() {
   const info = await invoke("frontend_info");
   fcitx = info.frontend === "fcitx5-rime";
+  systemInstalled = !!info.systemInstall;
 
   document.querySelector(".sub").textContent = fcitx
-    ? info.version
+    ? (info.packageVersion ? "齐我 Fcitx5 " + info.packageVersion : info.version)
     : "数据目录：" + info.userDir;
   if (fcitx) {
     $("locations").hidden = false;
     $("locationPaths").textContent = "数据目录：" + info.userDir + "；同步配置：" + info.configFile;
-    document.querySelector("h1").textContent = "fcitx5 · WebDAV 同步";
+    document.querySelector("h1").textContent = "齐我输入法设置";
     $("serverLabel").textContent = "WebDAV 完整同步目录地址";
     $("serverUrl").placeholder = "https://dav.example.com/qiwo-rime-sync";
     for (const id of ["remotePath", "remoteLabel", "autoLabel", "autoSyncMinutes", "push", "pull"]) $(id).hidden = true;
@@ -246,9 +256,13 @@ async function init() {
   const config = await invoke("load_config");
   for (const f of FIELDS) $(f).value = config[f] ?? "";
   savedConfig = { ...config };
+  savedFormSnapshot = JSON.stringify(readForm());
   ready = true;
   for (const id of ACTIONS) $(id).disabled = fcitx && ["push", "pull"].includes(id);
-  if (fcitx) { await pollTask(); setInterval(pollTask, 600); }
+  if (fcitx) {
+    await pollTask();
+    setInterval(async () => { if (updateBusy) await pollUpdate(); else await pollTask(); }, 600);
+  }
 }
 $("cancel").onclick = async () => {
   try {
@@ -267,6 +281,7 @@ async function saveForm() {
     config.deviceId = info.deviceId;
   }
   savedConfig = config;
+  savedFormSnapshot = JSON.stringify(readForm());
   invalidateContent();
 }
 $("save").onclick = async () => {
@@ -300,9 +315,13 @@ $("probe").onclick = async () => {
 };
 
 async function runUpdateCheck() {
+  if (updateBusy) return;
+  updateButton = null;
   setStatus("正在查询最新版本…");
+  const revision = statusRevision;
   try {
     const info = await invoke("check_update");
+    if (revision !== statusRevision) return;
     setStatus(info.text, info.ok);
     const el = $("status");
     if (info.companionVersion) {
@@ -323,18 +342,55 @@ async function runUpdateCheck() {
       el.appendChild(sb);
     }
     if (info.canInstall && info.imeVersion) {
-      // Linux：助手自己就能装完（下载 + pkexec install.sh），不跳浏览器。
+      // The selected Linux frontend owns the download and installation flow.
       el.appendChild(document.createTextNode("　"));
       const b = document.createElement("button");
+      updateButton = b;
       b.textContent = "立即更新";
+      b.disabled = nativeBusy || cleanupBusy;
       b.onclick = async () => {
+        if (updateBusy || nativeBusy || cleanupBusy || contentBusy) {
+          setStatus("请等待当前同步、部署或内容操作完成后再更新。", false);
+          return;
+        }
+        if (fcitx && JSON.stringify(readForm()) !== savedFormSnapshot) {
+          setStatus("有未保存的配置，请先保存后再更新。", false);
+          return;
+        }
         b.disabled = true;
-        setStatus("正在下载输入法 " + info.imeVersion + "…下载完成后会弹出安装/授权提示。");
+        updateBusy = true;
+        updateTarget = info.imeVersion;
+        updateStartedAt = Date.now();
+        for (const id of ACTIONS) $(id).disabled = true;
+        $("cancel").disabled = true;
+        $("previewCleanup").disabled = $("executeCleanup").disabled = true;
+        let restarting = false;
+        let accepted = false;
+        setStatus("正在下载输入法 " + info.imeVersion + (fcitx
+          ? "…校验后会备份词库并请求系统授权。" : "…下载完成后会弹出安装/授权提示。"));
         try {
           const r = await invoke("install_ime_update", { version: info.imeVersion });
+          accepted = r.ok;
           setStatus(r.text, r.ok);
+          if (fcitx) {
+            const state = await invoke("fcitx_update_status");
+            if (state.restartRequired && state.version === updateTarget && state.startedAt >= updateStartedAt &&
+                ["succeeded", "failed"].includes(state.state)) {
+              await invoke("restart_fcitx_assistant");
+              restarting = true;
+              return;
+            }
+          }
         } catch (e) {
           setStatus(String(e), false);
+        } finally {
+          if (!restarting) {
+            updateBusy = false;
+            for (const id of ACTIONS) $(id).disabled = !ready || (fcitx && ["push", "pull"].includes(id));
+            b.disabled = accepted && !fcitx;
+            updateCleanupCount(); updateCleanupApproval();
+            if (fcitx) await pollTask();
+          }
         }
       };
       el.appendChild(b);
@@ -348,8 +404,17 @@ async function runUpdateCheck() {
       el.appendChild(a);
     }
   } catch (e) {
-    setStatus(String(e), false);
+    if (revision === statusRevision) setStatus(String(e), false);
   }
+}
+
+async function pollUpdate() {
+  if (!fcitx || !updateBusy) return;
+  try {
+    const result = await invoke("fcitx_update_status");
+    if (result.version === updateTarget && result.startedAt >= updateStartedAt &&
+        !["succeeded", "failed"].includes(result.state)) setStatus(result.text);
+  } catch (_) { /* The install command returns the final error and restoration result. */ }
 }
 
 $("checkUpdate").onclick = runUpdateCheck;
@@ -524,7 +589,7 @@ function selectableForCleanup(file) {
 }
 function updateCleanupCount() {
   $("previewCleanup").textContent = "预览清理所选文件（" + cleanupSelection.size + "）";
-  $("previewCleanup").disabled = !cleanupSelection.size || cleanupBusy || contentBusy || !ready;
+  $("previewCleanup").disabled = !cleanupSelection.size || cleanupBusy || contentBusy || updateBusy || !ready;
 }
 function clearCleanup() {
   cleanupRevision++;
@@ -536,10 +601,10 @@ function clearCleanup() {
   updateCleanupCount();
 }
 function updateCleanupApproval() {
-  $("executeCleanup").disabled = !ready || !cleanupPlan || cleanupBusy || !$("cleanupPaused").checked || !$("cleanupApproved").checked;
+  $("executeCleanup").disabled = !ready || !cleanupPlan || cleanupBusy || updateBusy || !$("cleanupPaused").checked || !$("cleanupApproved").checked;
 }
 async function previewCleanup(selection) {
-  if (!fcitx || !ready || cleanupBusy || contentBusy || !contentInventory) return;
+  if (!fcitx || !ready || cleanupBusy || contentBusy || updateBusy || !contentInventory) return;
   cleanupBusy = true; cleanupPlan = null;
   const revision = ++cleanupRevision, contentSnapshot = contentRevision;
   $("cleanupApproved").checked = $("cleanupPaused").checked = false;
@@ -568,7 +633,7 @@ $("previewCleanup").onclick = () => previewCleanup({ kind: "files", paths: [...c
 $("closeCleanupPreview").onclick = () => { if (cleanupBusy) return; clearCleanup(); };
 $("cleanupPaused").onchange = $("cleanupApproved").onchange = updateCleanupApproval;
 $("executeCleanup").onclick = async () => {
-  if (!ready || cleanupBusy || !cleanupPlan || !$("cleanupPaused").checked || !$("cleanupApproved").checked) return;
+  if (!ready || cleanupBusy || updateBusy || !cleanupPlan || !$("cleanupPaused").checked || !$("cleanupApproved").checked) return;
   const id = cleanupPlan.id, revision = cleanupRevision;
   cleanupBusy = true; cleanupPlan = null;
   updateCleanupCount(); updateCleanupApproval();
@@ -592,12 +657,23 @@ $("executeCleanup").onclick = async () => {
   }
 };
 
-init().catch((e) => setStatus(String(e), false));
+const initialized = init();
+initialized.catch((e) => setStatus(String(e), false));
 
 // 输入法托盘的「检查更新」是带 --update-ime 拉起助手的，这时直接进更新流程，
 // 用户不用再在界面里找一次按钮——那样就不是「一个按钮完成」了。
 invoke("startup_action")
-  .then((action) => { if (action === "update-ime") runUpdateCheck(); })
+  .then(async (action) => {
+    try { await initialized; } catch (_) { /* Update failure receipts also work if the daemon could not restart. */ }
+    if (action === "update-result") {
+      const result = await invoke("fcitx_update_status");
+      setStatus(result.text, result.ok);
+      return;
+    }
+    if (!ready) return;
+    if (action === "update-ime") runUpdateCheck();
+    if (!action && fcitx && systemInstalled) await runUpdateCheck();
+  })
   .catch(() => {});
 </script>
 </body>

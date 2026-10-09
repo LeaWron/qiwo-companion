@@ -79,6 +79,7 @@ jobs:
         run: |
           node tests/content-ui.cjs
           node tests/fcitx-ui.cjs
+          node tests/update-ui.cjs
           node tests/cleanup-ui.cjs
           cargo test --locked --manifest-path qiwo-sync-core/Cargo.toml -p qiwo-sync --test cleanup --test inventory --test lifecycle --test lifecycle_store --test managed_transfer
 

@@ -11,7 +11,7 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
-const DISCONNECTED: &str = "无法连接此 fcitx5 试用实例，请从试用窗口重新打开助手";
+const DISCONNECTED: &str = "无法连接齐我 Fcitx5 实例，请从输入法菜单重新打开助手";
 const BAD_CONFIG: &str = "同步配置无法读取：请检查 JSON 格式、文件权限（600）和大小（最多 64 KiB）";
 
 #[derive(Clone, Debug, Serialize)]

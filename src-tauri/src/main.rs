@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 mod cleanup;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod fcitx;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod fcitx_update;
 
 static FRONTEND_FCITX: OnceLock<bool> = OnceLock::new();
 
@@ -53,7 +55,12 @@ async fn frontend_info() -> Result<serde_json::Value, String> {
     #[cfg(all(unix, not(target_os = "macos")))]
     if is_fcitx() {
         let info = fcitx_work(fcitx::info).await??;
-        return serde_json::to_value(info).map_err(|_| "无法读取输入法信息".into());
+        let mut result = serde_json::to_value(info).map_err(|_| "无法读取输入法信息")?;
+        result["systemInstall"] = serde_json::json!(fcitx_update::installed_context());
+        if let Some(local) = fcitx_update::local() {
+            result["packageVersion"] = local["packageVersion"].clone();
+        }
+        return Ok(result);
     }
     Ok(
         serde_json::json!({"frontend": if cfg!(target_os = "linux") { "ibus-rime" } else { "platform-default" },
@@ -1306,12 +1313,11 @@ fn parse_version(s: &str) -> Vec<u64> {
 
 #[tauri::command]
 async fn check_update() -> UpdateInfo {
+    #[cfg(all(unix, not(target_os = "macos")))]
     if is_fcitx() {
-        return UpdateInfo {
-            ok: true,
-            text: "fcitx5 开发试用版：尚未启用更新通道；助手与输入法由试用构建一同更新".into(),
-            ..Default::default()
-        };
+        return fcitx_work(fcitx_update::check)
+            .await
+            .unwrap_or_else(update_err);
     }
     #[derive(Deserialize)]
     struct Release {
@@ -1590,11 +1596,11 @@ fn installed_ime_version() -> Option<String> {
 /// 这正是这个功能存在的意义。
 #[tauri::command]
 async fn install_ime_update(version: String) -> UiSummary {
+    #[cfg(all(unix, not(target_os = "macos")))]
     if is_fcitx() {
-        return UiSummary {
-            ok: false,
-            text: "fcitx5 试用版尚不支持在线安装更新".into(),
-        };
+        return fcitx_work(move || fcitx_update::install(&version))
+            .await
+            .unwrap_or_else(|text| UiSummary { ok: false, text });
     }
     match install_ime_update_impl(&version).await {
         Ok(text) => UiSummary { ok: true, text },
@@ -1778,11 +1784,32 @@ async fn install_ime_update_impl(version: &str) -> Result<String, String> {
 /// 让它一进来就直接查更新，用户不用再在界面里找按钮。
 #[tauri::command]
 fn startup_action() -> String {
-    if std::env::args().any(|a| a == "--update-ime") {
+    if is_fcitx() && std::env::args().any(|a| a == "--update-result") {
+        "update-result".into()
+    } else if std::env::args().any(|a| a == "--update-ime") {
         "update-ime".into()
     } else {
         String::new()
     }
+}
+
+#[tauri::command]
+async fn fcitx_update_status() -> Result<serde_json::Value, String> {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if is_fcitx() {
+        return fcitx_work(fcitx_update::status).await?;
+    }
+    Err("当前不是 Fcitx5 系统更新环境".into())
+}
+
+#[tauri::command]
+fn restart_fcitx_assistant(app: tauri::AppHandle) -> Result<(), String> {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if is_fcitx() {
+        return fcitx_update::restart(&app);
+    }
+    let _ = app;
+    Err("当前不是 Fcitx5 系统更新环境".into())
 }
 
 #[tauri::command]
@@ -1831,6 +1858,14 @@ fn main() {
     cleanup_old_self();
     register_companion_path();
     tauri::Builder::default()
+        .on_window_event(|_window, _event| {
+            #[cfg(all(unix, not(target_os = "macos")))]
+            if is_fcitx() && fcitx_update::in_progress() {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = _event {
+                    api.prevent_close();
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             frontend_info,
             fcitx_status,
@@ -1846,6 +1881,8 @@ fn main() {
             rime_dir_display,
             check_update,
             install_ime_update,
+            fcitx_update_status,
+            restart_fcitx_assistant,
             self_update,
             startup_action,
             open_url
