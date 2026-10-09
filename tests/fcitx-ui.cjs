@@ -17,7 +17,7 @@ async function scenario(frontend, disconnect = false) {
       if (disconnect) throw new Error('instance unavailable');
       return { frontend, userDir: '/fixture/data', configFile: '/fixture/config', version: 'trial', deviceId };
     }
-    if (name === 'load_config') return { serverUrl: 'http://127.0.0.1/dav', password: ' secret ', deviceId: 'native-id' };
+    if (name === 'load_config') return { serverUrl: 'http://127.0.0.1/dav', password: ' secret ', deviceId: 'native-id', autoSyncMinutes: 30 };
     if (name === 'save_config') { deviceId = args.config.deviceId.toLowerCase().replaceAll(' ', '-'); }
     if (name === 'fcitx_status') {
       const snapshot = { state, error };
@@ -48,7 +48,8 @@ async function scenario(frontend, disconnect = false) {
     assert.equal(node('push').hidden, true);
     assert.equal(node('pull').disabled, true);
     assert.notEqual(node('deviceId').readOnly, true);
-    assert.equal(node('autoSyncMinutes').hidden, true);
+    assert.equal(node('autoSyncMinutes').hidden, false);
+    assert.equal(node('autoSyncMinutes').value, '30');
     assert.match(node('locationPaths').textContent, /\/fixture\/config/);
     state = 'network'; await polling();
     assert.equal(node('save').disabled, true);
@@ -60,7 +61,9 @@ async function scenario(frontend, disconnect = false) {
     assert.equal(node('sync').disabled, false);
     assert.equal(node('cancel').disabled, true);
     node('deviceId').value = 'My Desktop';
+    node('autoSyncMinutes').value = '15';
     await node('save').onclick();
+    assert.equal(calls.find(([name]) => name === 'save_config')[1].config.autoSyncMinutes, 15);
     assert.equal(node('deviceId').value, 'my-desktop', 'show the actual Rime ID after saving');
   } else {
     assert.equal(node('push').hidden, false);

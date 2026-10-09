@@ -247,14 +247,16 @@ async function init() {
     document.querySelector("h1").textContent = "齐我输入法设置";
     $("serverLabel").textContent = "WebDAV 完整同步目录地址";
     $("serverUrl").placeholder = "https://dav.example.com/qiwo-rime-sync";
-    for (const id of ["remotePath", "remoteLabel", "autoLabel", "autoSyncMinutes", "push", "pull"]) $(id).hidden = true;
-    $("autoHint").textContent = "保存时会应用设备 ID，并迁移同步目录、重新加载输入法。ID 按各端相同规则转为小写安全名称；留空密码可保留已有凭据。";
+    for (const id of ["remotePath", "remoteLabel", "push", "pull"]) $(id).hidden = true;
+    $("autoSyncMinutes").max = "10080";
+    $("autoSyncMinutes").step = "1";
+    $("autoHint").textContent = "定时同步由 Fcitx5 后台执行，关闭助手仍有效；0 表示关闭，最多 10080 分钟。保存后约 5 秒内生效，首次等待一个间隔；正在输入、部署或更新时延后，失败后按间隔重试。留空密码可保留已有凭据。";
     $("password").placeholder = "留空保留已保存的密码或环境变量";
     $("save").textContent = "保存配置";
     $("taskStatus").hidden = $("cancel").hidden = false;
   }
   const config = await invoke("load_config");
-  for (const f of FIELDS) $(f).value = config[f] ?? "";
+  for (const f of FIELDS) $(f).value = String(config[f] ?? "");
   savedConfig = { ...config };
   savedFormSnapshot = JSON.stringify(readForm());
   ready = true;

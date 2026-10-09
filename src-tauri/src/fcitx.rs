@@ -154,11 +154,19 @@ pub fn load() -> Result<WebDavConfig, String> {
         username: field(&value, "username"),
         password: field(&value, "password"),
         device_id: info.device_id,
+        auto_sync_minutes: value
+            .get("autoSyncMinutes")
+            .and_then(Value::as_u64)
+            .filter(|minutes| *minutes <= 10080)
+            .unwrap_or(0) as u32,
         ..Default::default()
     })
 }
 
 fn settings(config: &WebDavConfig, mut previous: Value) -> Result<Value, String> {
+    if config.auto_sync_minutes > 10080 {
+        return Err("自动同步间隔须在 0 至 10080 分钟之间（0 表示关闭）".into());
+    }
     let enabled = !config.server_url.trim().is_empty();
     if enabled {
         let url = reqwest::Url::parse(config.server_url.trim())
@@ -174,6 +182,7 @@ fn settings(config: &WebDavConfig, mut previous: Value) -> Result<Value, String>
         }
     }
     previous["enabled"] = json!(enabled);
+    previous["autoSyncMinutes"] = json!(config.auto_sync_minutes);
     previous["remoteUrl"] = json!(config.server_url.trim());
     previous["username"] = json!(config.username);
     if !config.password.is_empty() {
@@ -427,6 +436,23 @@ pub fn cancel() -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_sync_interval_preserves_settings_and_rejects_overflow() {
+        let mut config = WebDavConfig {
+            auto_sync_minutes: 15,
+            ..Default::default()
+        };
+        let saved = settings(&config, json!({"extension":"preserved"})).unwrap();
+        assert_eq!(saved["autoSyncMinutes"], 15);
+        assert_eq!(saved["extension"], "preserved");
+        config.auto_sync_minutes = 0;
+        assert_eq!(settings(&config, saved).unwrap()["autoSyncMinutes"], 0);
+        config.auto_sync_minutes = 10080;
+        assert!(settings(&config, json!({})).is_ok());
+        config.auto_sync_minutes = u32::MAX;
+        assert!(settings(&config, json!({})).is_err());
+    }
 
     #[test]
     fn identity_normalization_and_save_without_webdav() {
