@@ -766,6 +766,7 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(5));
             thread::sleep(Duration::from_millis(50));
         }
+        let runtime = runtime();
         let url = format!("https://localhost:{}/", address.port());
         eprintln!("TLS fixture: checking untrusted certificate");
         let before = Client::builder()
@@ -773,10 +774,10 @@ mod tests {
             .timeout(Duration::from_secs(5))
             .build()
             .unwrap();
-        let error = runtime()
+        let error = runtime
             .block_on(async { before.get(&url).send().await })
             .unwrap_err();
-        assert!(describe(&error).contains("证书"));
+        assert!(describe(&error).contains("证书"), "{}", describe(&error));
         eprintln!("TLS fixture: calculating temporary root fingerprint");
         let fingerprint = output(
             Command::new(&openssl)
@@ -827,11 +828,12 @@ mod tests {
             .timeout(Duration::from_secs(5))
             .build()
             .unwrap();
-        assert!(runtime()
-            .block_on(async { after.get(&url).send().await })
-            .unwrap()
-            .status()
-            .is_success());
+        runtime.block_on(async {
+            let response = after.get(&url).send().await.unwrap();
+            assert!(response.status().is_success());
+            response.bytes().await.unwrap();
+        });
+        drop(after);
         eprintln!("TLS fixture: checking hostname rejection");
         let mismatch = Client::builder()
             .no_proxy()
@@ -839,7 +841,7 @@ mod tests {
             .resolve("wrong-name.invalid", address)
             .build()
             .unwrap();
-        let error = runtime()
+        let error = runtime
             .block_on(async {
                 mismatch
                     .get(format!("https://wrong-name.invalid:{}/", address.port()))
@@ -847,6 +849,6 @@ mod tests {
                     .await
             })
             .unwrap_err();
-        assert!(describe(&error).contains("证书"));
+        assert!(describe(&error).contains("证书"), "{}", describe(&error));
     }
 }
