@@ -814,9 +814,10 @@ mod tests {
         }
         eprintln!("TLS fixture: importing temporary root");
         assert!(output(
-            Command::new("certutil")
-                .args(["-user", "-f", "-addstore", "Root"])
-                .arg(fixture.join("ca.pem"))
+            Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-Command",
+                    "$ErrorActionPreference = 'Stop'; $certificate = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($env:QIWO_TEST_ROOT_FILE); $store = [System.Security.Cryptography.X509Certificates.X509Store]::new('Root', 'CurrentUser'); try { $store.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite); $store.Add($certificate) } finally { $store.Close() }"])
+                .env("QIWO_TEST_ROOT_FILE", fixture.join("ca.pem"))
         )
         .status
         .success());
