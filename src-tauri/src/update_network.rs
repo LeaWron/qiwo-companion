@@ -452,7 +452,7 @@ mod tests {
             let worker = thread::spawn(move || {
                 let start = std::time::Instant::now();
                 let mut index = 0;
-                while index < count && start.elapsed() < Duration::from_secs(10) {
+                while index < count && start.elapsed() < Duration::from_secs(30) {
                     let (mut socket, _) = match listener.accept() {
                         Ok(socket) => socket,
                         Err(_) => {
@@ -471,9 +471,15 @@ mod tests {
                             Ok(count) => data.extend_from_slice(&chunk[..count]),
                         }
                     }
+                    if data.is_empty() {
+                        continue;
+                    }
                     let request = String::from_utf8_lossy(&data).to_string();
                     copied.lock().unwrap().push(request.clone());
-                    let _ = socket.write_all(&handler(index, &request));
+                    socket.write_all(&handler(index, &request)).unwrap();
+                    socket.shutdown(std::net::Shutdown::Write).unwrap();
+                    // Drain until the client closes, avoiding an abrupt Windows TCP reset.
+                    while matches!(socket.read(&mut chunk), Ok(count) if count > 0) {}
                     index += 1;
                 }
             });

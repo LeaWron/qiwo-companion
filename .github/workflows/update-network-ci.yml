@@ -38,6 +38,7 @@ jobs:
         working-directory: src-tauri
         run: cargo +stable test --locked update_network::tests::public_windows_companion_manifest_and_download_verify -- --ignored --exact --nocapture
       - uses: actions/cache/save@v4
+        if: always()
         with:
           path: |
             ~/.cargo/registry
@@ -45,5 +46,6 @@ jobs:
             src-tauri/target
           key: Windows-companion-network-${{ hashFiles('src-tauri/Cargo.lock') }}
       - name: Verify Windows system trust and certificate rejection
+        if: always()
         working-directory: src-tauri
         run: cargo +stable test --locked update_network::tests::windows_native_roots_work_and_certificate_validation_stays_enabled -- --exact --nocapture
