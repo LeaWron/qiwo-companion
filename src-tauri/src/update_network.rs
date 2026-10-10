@@ -793,7 +793,7 @@ mod tests {
             .trim()
             .replace(':', "");
         assert!(
-            !output(Command::new("certutil").args(["-user", "-store", "Root", &thumbprint]))
+            !output(Command::new("certutil").args(["-store", "Root", &thumbprint]))
                 .status
                 .success(),
             "test root already exists"
@@ -802,7 +802,6 @@ mod tests {
         impl Drop for RemoveRoot {
             fn drop(&mut self) {
                 assert!(output(Command::new("certutil").args([
-                    "-user",
                     "-f",
                     "-delstore",
                     "Root",
@@ -812,11 +811,11 @@ mod tests {
                 .success());
             }
         }
-        eprintln!("TLS fixture: importing temporary root");
+        eprintln!("TLS fixture: importing temporary root into isolated CI machine store");
         assert!(output(
             Command::new("powershell.exe")
                 .args(["-NoProfile", "-NonInteractive", "-Command",
-                    "$ErrorActionPreference = 'Stop'; $certificate = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($env:QIWO_TEST_ROOT_FILE); $store = [System.Security.Cryptography.X509Certificates.X509Store]::new('Root', 'CurrentUser'); try { $store.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite); $store.Add($certificate) } finally { $store.Close() }"])
+                    "$ErrorActionPreference = 'Stop'; $certificate = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($env:QIWO_TEST_ROOT_FILE); $store = [System.Security.Cryptography.X509Certificates.X509Store]::new('Root', 'LocalMachine'); try { $store.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite); $store.Add($certificate) } finally { $store.Close() }"])
                 .env("QIWO_TEST_ROOT_FILE", fixture.join("ca.pem"))
         )
         .status
