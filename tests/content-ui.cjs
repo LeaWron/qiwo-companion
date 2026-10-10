@@ -25,7 +25,7 @@ function fixture(complete = true) {
   let response = fixture(), pending;
   const invoke = async (name, args) => {
     calls.push([name, args]);
-    if (name === 'frontend_info') return { frontend: 'fcitx5-rime', cleanupSupported: true, userDir: '/fixture', deviceId: 'current' };
+    if (name === 'frontend_info') return { frontend: 'fcitx5-rime', syncApplySupported:true,cleanupSupported: true, userDir: '/fixture', deviceId: 'current' };
     if (name === 'load_config') return {serverUrl: 'https://saved.test', remotePath: 'dav', username: 'user', password: 'secret', deviceId: 'current'};
     if (name === 'startup_action') return '';
     if (name === 'fcitx_status') return {state:'idle'};

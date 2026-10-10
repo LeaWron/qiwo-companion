@@ -90,7 +90,7 @@
   <div class="row">
     <button id="save" class="secondary">保存配置</button>
     <button id="probe" class="secondary">测试连接</button>
-    <button id="sync" title="已安装齐我输入法时执行完整同步：导出词库快照 → 双向同步 → 合并他机词库 → 重新部署">立即同步</button>
+    <button id="sync" title="已安装齐我输入法时执行完整同步：等待空闲导出词库 → 后台同步 → 按实际变更合并词库；配置更新需手动部署">立即同步</button>
   </div>
   <div class="row">
     <button id="push" class="secondary" title="仅推送配置文件层，不含词库快照的导出与合并">推送到远端</button>
@@ -102,6 +102,17 @@
   </div>
   <div class="hint" id="taskStatus" aria-live="polite" hidden></div>
   <button id="cancel" class="secondary" hidden disabled>取消当前任务</button>
+  <section id="pendingPanel" aria-labelledby="pendingHeading">
+    <h2 id="pendingHeading">同步与待处理状态</h2>
+    <div id="pendingStatus" role="status" style="white-space:pre-wrap"></div>
+    <div class="row">
+      <button id="viewPending" class="secondary" disabled>查看变更文件</button>
+      <button id="mergePending" class="secondary" disabled>继续合并词库</button>
+      <button id="deployPending" class="secondary" disabled>立即部署</button>
+    </div>
+    <ul id="pendingFiles" hidden></ul>
+    <p class="hint">网络同步期间可正常输入。导出、合并及部署前等待组词结束且至少 5 秒没有输入活动；配置更新不会自动完整部署。待处理状态会保留到对应操作成功。</p>
+  </section>
   <div class="row"><button id="inspectContent" class="secondary" disabled>管理同步内容</button></div>
   <section id="contentPanel" hidden aria-labelledby="contentHeading">
     <h2 id="contentHeading">同步内容</h2>
@@ -177,7 +188,8 @@ function setTaskStatus(text, ok) {
 }
 
 async function showTaskReply(summary) {
-  if (fcitx && summary.ok) {
+  await pollSyncPending();
+  if ((fcitx || activeNativeId) && summary.ok) {
     // Acceptance is still pending work, not a successful completion.
     setTaskStatus(summary.text);
     await pollTask();
@@ -188,6 +200,10 @@ async function showTaskReply(summary) {
 
 let fcitx = false;
 let cleanupSupported = false;
+let syncApplySupported = false;
+let activeNativeId = null;
+let pendingStateBusy = false;
+let pendingFileSignature = "";
 let cleanupReason = "";
 let systemInstalled = false;
 let ready = false;
@@ -200,7 +216,7 @@ let updateStartedAt = 0;
 let updateTarget = '';
 let updateButton = null;
 let nativeBusy = false;
-const ACTIONS = ["save", "probe", "sync", "push", "pull", "redeploy", "checkUpdate", "inspectContent"];
+const ACTIONS = ["save", "probe", "sync", "push", "pull", "redeploy", "checkUpdate", "inspectContent", "mergePending", "deployPending"];
 for (const id of ACTIONS) $(id).disabled = true;
 const stages = { idle: "尚未开始", management: "正在执行同步内容管理", "preparing-import": "正在核对导入范围", checking: "检查配置", exporting: "导出词典",
   network: "与 WebDAV 同步中，可以继续输入", "waiting-for-idle": "请完成当前组词，随后合并词典",
@@ -209,23 +225,94 @@ const stages = { idle: "尚未开始", management: "正在执行同步内容管�
 const errors = { "invalid-settings": "请检查账号配置和文件权限", "network-failed": "请检查网络、地址及账号权限",
   "not-configured": "请先保存配置", "composing": "请先完成当前输入", "helper-unavailable": "找不到同步组件",
   "unsupported-sync-directory": "暂不支持自定义同步目录", "network-timeout": "网络同步超时" };
+const nativePhases = {
+  "waiting-export": "等待输入空闲后导出本机词库（至少 5 秒无输入）", exporting: "正在导出本机词库",
+  network: "后台进行 WebDAV 同步，可以正常输入", "waiting-merge": "等待输入空闲后合并词库（至少 5 秒无输入）",
+  merging: "正在合并词库，等待原生写入安全结束", "waiting-deploy": "等待输入空闲后部署", deploying: "正在部署配置与词典",
+  succeeded: "任务处理完成", failed: "任务未全部完成，请查看各阶段结果", cancelled: "任务已取消，已下载内容及待处理记录已保留", interrupted: "任务因输入法退出而中断，已下载内容及待处理记录已保留"
+};
+async function pollSyncPending() {
+  if (!ready || !syncApplySupported || updateBusy || pendingStateBusy) return;
+  pendingStateBusy = true;
+  const revision = statusRevision;
+  try {
+    const state = await invoke("sync_pending_state");
+    if (!state) return;
+    const merge = state.pendingMerge || [], deploy = state.pendingDeploy || [], unknown = state.unknown || [];
+    const count = files => new Set(files.map(file => file.path)).size;
+    const task = state.nativeTask;
+    const busy = !!task && !["succeeded", "failed", "cancelled", "interrupted"].includes(task.phase);
+    activeNativeId = busy ? task.id : null;
+    if (!fcitx) {
+      nativeBusy = busy;
+      $("taskStatus").hidden = !task;
+      $("cancel").hidden = !task;
+      if (task) $("taskStatus").textContent = nativePhases[task.phase] || task.phase;
+      if (revision === statusRevision && taskOwnsStatus && task) {
+        setTaskStatus(nativePhases[task.phase] || task.phase,
+          task.phase === "succeeded" ? true : ["failed", "cancelled"].includes(task.phase) ? false : undefined);
+        if (!busy) taskOwnsStatus = false;
+      }
+      for (const id of ACTIONS) $(id).disabled = busy || cleanupBusy || contentBusy;
+      $("cancel").disabled = !busy || (task.kind === "deploy" && task.phase === "deploying");
+      if (updateButton) updateButton.disabled = busy || cleanupBusy;
+    }
+    const fileOutcomes = { succeeded: "最近文件同步：已完成", failed: "最近文件同步：未全部完成，已应用内容已保留",
+      running: "最近文件同步：进行中", cancelled: "最近文件同步：已取消，已下载内容已保留", interrupted: "最近文件同步：未正常结束，已应用内容待检查" };
+    const lastMerge = (state.applyTasks || []).filter(t => t.kind === "merge" && t.changes?.length).at(-1);
+    let text = state.fileSync ? (fileOutcomes[state.fileSync.outcome] || "文件同步：结果待确认") : "文件同步：尚未开始";
+    text += merge.length ? "\n词库尚未合并：" + count(merge) + " 个学习快照待合并。"
+      : lastMerge?.outcome === "succeeded" ? "\n最近一次词库合并完成。" : "\n没有待合并的学习快照。";
+    if (merge.length && lastMerge?.outcome === "failed") text += "上次合并失败，待合并记录已保留。";
+    if (deploy.length) text += "\n另有 " + count(deploy) + " 个配置、方案或词典文件更新，需手动部署后生效。";
+    else text += "\n没有待部署的配置或词典变更。";
+    if (unknown.length) text += "\n另有 " + count(unknown) + " 个未知文件或设备备份缓存，请查看记录并检查用途。";
+    $("pendingStatus").textContent = text;
+    $("mergePending").disabled = !merge.length || busy || nativeBusy || cleanupBusy;
+    $("deployPending").disabled = !deploy.length || busy || nativeBusy || cleanupBusy;
+    $("viewPending").disabled = !merge.length && !deploy.length && !unknown.length;
+    const signature = JSON.stringify([...merge, ...deploy, ...unknown].map(file => file.id));
+    if (signature !== pendingFileSignature) {
+      pendingFileSignature = signature;
+      $("pendingFiles").replaceChildren();
+      const purposes = { "learning-snapshot": "学习词库快照", configuration: "配置", schema: "输入方案", dictionary: "词典", "snapshot-archive": "设备方案/配置备份缓存", unknown: "用途未知" };
+      const operations = { added: "新增", modified: "修改", deleted: "删除" };
+      const files = new Map();
+      for (const file of [...merge, ...deploy, ...unknown]) {
+        if (!files.has(file.path)) files.set(file.path, { ...file, operations: new Set() });
+        files.get(file.path).operations.add(operations[file.operation] || "变化");
+      }
+      for (const file of [...files.values()].sort((a, b) => a.path.localeCompare(b.path))) {
+        $("pendingFiles").appendChild(contentNode("li", file.path + "（" + (purposes[file.purpose] || "用途待检查") + "，" + [...file.operations].join("、") + "）"));
+      }
+    }
+  } catch (error) { $("pendingStatus").textContent = String(error); }
+  finally { pendingStateBusy = false; }
+}
+$("viewPending").onclick = () => { $("pendingFiles").hidden = !$("pendingFiles").hidden; };
+$("deployPending").onclick = () => $("redeploy").onclick();
+$("mergePending").onclick = async () => {
+  setTaskStatus("等待输入空闲后继续合并词库…");
+  try { await showTaskReply(await invoke("merge_pending_sync")); await pollSyncPending(); }
+  catch (error) { setStatus(String(error), false); }
+};
 async function pollTask() {
   if (!ready || !fcitx || pollPending || updateBusy) return;
   pollPending = true;
   const revision = statusRevision;
   try {
     const result = await invoke("fcitx_status");
-    const busy = !["idle", "succeeded", "failed", "cancelled"].includes(result.state);
+    const busy = !["idle", "succeeded", "failed", "cancelled", "interrupted"].includes(result.state);
     nativeBusy = busy;
     if (updateButton) updateButton.disabled = busy || cleanupBusy;
-    $("taskStatus").textContent = (stages[result.state] || result.state) +
+    $("taskStatus").textContent = (stages[result.state] || nativePhases[result.state] || result.state) +
       (result.error ? "：" + (errors[result.error] || result.error) : "");
     // Update the task's waiting message, but preserve newer save/probe/update feedback.
     // A poll started before a new request must not complete that newer request.
     if (taskOwnsStatus && revision === statusRevision) {
       setTaskStatus($("taskStatus").textContent,
         result.state === "succeeded" ? true : result.state === "failed" ? false : undefined);
-      if (["succeeded", "failed", "cancelled"].includes(result.state)) taskOwnsStatus = false;
+      if (["succeeded", "failed", "cancelled", "interrupted"].includes(result.state)) taskOwnsStatus = false;
     }
     for (const id of ["save", "sync", "redeploy"]) $(id).disabled = busy || cleanupBusy;
     $("cancel").disabled = !busy || ["changing-device-id", "updating"].includes(result.state);
@@ -240,6 +327,7 @@ async function init() {
   const info = await invoke("frontend_info");
   fcitx = info.frontend === "fcitx5-rime";
   cleanupSupported = !!info.cleanupSupported;
+  syncApplySupported = !!info.syncApplySupported;
   cleanupReason = info.cleanupReason || "请更新并启动齐我输入法本体，以启用清理";
   systemInstalled = !!info.systemInstall;
 
@@ -267,16 +355,27 @@ async function init() {
   savedFormSnapshot = JSON.stringify(readForm());
   ready = true;
   for (const id of ACTIONS) $(id).disabled = fcitx && ["push", "pull"].includes(id);
-  if (fcitx) {
-    await pollTask();
-    setInterval(async () => { if (updateBusy) await pollUpdate(); else await pollTask(); }, 600);
+  if (fcitx) await pollTask();
+  if (syncApplySupported) {
+    await pollSyncPending();
+  } else {
+    $("pendingStatus").textContent = "请更新并启动齐我输入法本体，以启用安全同步和待合并、待部署管理。";
+    for (const id of ["sync", "redeploy", "mergePending", "deployPending"]) $(id).disabled = true;
   }
+  setInterval(async () => {
+    if (updateBusy) { if (fcitx) await pollUpdate(); return; }
+    if (fcitx) await pollTask();
+    await pollSyncPending();
+  }, 600);
 }
 $("cancel").onclick = async () => {
   try {
-    await invoke("fcitx_cancel");
+    if (activeNativeId) await invoke("cancel_native_sync", { id: activeNativeId });
+    else if (fcitx) await invoke("fcitx_cancel");
+    else return;
     setTaskStatus("已请求取消；正在进行的词典维护结束后会停止，已传输的文件不会回滚");
-    await pollTask();
+    if (fcitx) await pollTask();
+    await pollSyncPending();
   } catch (e) { setStatus(String(e), false); }
 };
 
@@ -303,7 +402,7 @@ $("save").onclick = async () => {
 };
 
 $("redeploy").onclick = async () => {
-  setStatus("触发重新部署…");
+  setTaskStatus("等待输入空闲后手动部署…");
   try {
     const summary = await invoke("redeploy");
     await showTaskReply(summary);
@@ -667,6 +766,7 @@ $("executeCleanup").onclick = async () => {
     $("cleanupPaused").disabled = $("cleanupApproved").disabled = $("closeCleanupPreview").disabled = false;
     $("cleanupPaused").checked = $("cleanupApproved").checked = false;
     updateCleanupCount(); updateCleanupApproval();
+    await pollSyncPending();
   }
 };
 

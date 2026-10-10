@@ -350,6 +350,12 @@ pub fn cleanup_capable() -> bool {
         .is_ok_and(|v| v == "qiwo-cleanup-v2")
 }
 
+pub fn sync_apply_capable() -> bool {
+    client()
+        .and_then(|c| c.string("SyncApplyCapability"))
+        .is_ok_and(|value| value == "qiwo-sync-apply-v1")
+}
+
 pub fn cancel_managed(id: &str) -> Result<bool, String> {
     client()?
         .call_args("CancelManagedSyncTask", Some(&(id,).to_variant()))?

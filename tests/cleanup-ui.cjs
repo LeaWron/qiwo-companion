@@ -8,7 +8,7 @@ async function scenario(frontend,supported=true){
  const inventory={currentDeviceId:'current',remoteStatus:'ok',manifestStatus:'ok',localComplete:true,remoteComplete:true,warnings:[],devices:[{id:'current',isCurrent:true,fileCount:1},{id:'old',isCurrent:false,fileCount:1},{id:'empty',isCurrent:false,fileCount:0}],files:[{path,deviceId:'old',category:'snapshot',issues:[],remote:{size:7}}]};
  const invoke=async(name,args)=>{
   calls.push([name,args]);
-  if(name==='frontend_info')return {frontend,cleanupSupported:supported,userDir:'/fixture',deviceId:'current'};
+  if(name==='frontend_info')return {frontend,syncApplySupported:true,cleanupSupported:supported,userDir:'/fixture',deviceId:'current'};
   if(name==='load_config')return {serverUrl:'http://fixture/dav',deviceId:'current'};
   if(name==='fcitx_status')return {state:'idle'};
   if(name==='startup_action')return '';

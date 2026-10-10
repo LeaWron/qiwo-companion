@@ -21,7 +21,7 @@ async function scenario({ ok, restartRequired }) {
   let state = { state: 'idle', startedAt: 0, version: '0.1.3', restartRequired: false };
   const invoke = async (name, args) => {
     calls.push([name, args]);
-    if (name === 'frontend_info') return { frontend: 'fcitx5-rime', cleanupSupported: true, systemInstall: true,
+    if (name === 'frontend_info') return { frontend: 'fcitx5-rime', syncApplySupported:true,cleanupSupported: true, systemInstall: true,
       companionVersion: '0.1.12', packageVersion: '0.1.2', version: 'Rime', userDir: '/fixture/rime', configFile: '/fixture/config', deviceId: 'fixture' };
     if (name === 'load_config') return { serverUrl: '', remotePath: '', username: '', password: '', deviceId: 'fixture', autoSyncMinutes: 0 };
     if (name === 'fcitx_status') {

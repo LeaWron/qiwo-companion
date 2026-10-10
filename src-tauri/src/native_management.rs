@@ -3,6 +3,8 @@
 use std::{fs, path::Path};
 
 pub const PROTOCOL: &str = "qiwo-cleanup-v2";
+pub const SYNC_PROTOCOL: &str = "qiwo-sync-apply-v1";
+pub const NEED_SYNC_UPDATE: &str = "请更新并启动齐我输入法本体，以启用安全同步和待合并、待部署管理";
 pub const NEED_UPDATE: &str = "请更新并启动齐我输入法本体，再重新打开助手以启用清理";
 
 fn command_marker(path: &Path, command: &str, wide: bool) -> bool {
@@ -168,6 +170,119 @@ pub fn cleanup_supported() -> bool {
         native_command(&[flag]).is_ok_and(|output| {
             output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == PROTOCOL
         })
+    }
+}
+
+pub fn sync_apply_supported() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        if super::is_fcitx() {
+            return super::fcitx::sync_apply_capable();
+        }
+        ibus_call("SYNCAPPLY\n", true).is_ok_and(|reply| reply == SYNC_PROTOCOL)
+    }
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    {
+        let Some(exe) = executable() else {
+            return false;
+        };
+        let flag = if cfg!(target_os = "windows") {
+            "/sync-apply-capability"
+        } else {
+            "--sync-apply-capability"
+        };
+        command_marker(&exe, flag, cfg!(target_os = "windows"))
+            && native_command(&[flag]).is_ok_and(|output| {
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).trim() == SYNC_PROTOCOL
+            })
+    }
+}
+
+pub fn sync_action(action: &str) -> super::UiSummary {
+    if !sync_apply_supported() {
+        return super::UiSummary {
+            ok: false,
+            text: NEED_SYNC_UPDATE.into(),
+        };
+    }
+    #[cfg(target_os = "linux")]
+    let result = {
+        if super::is_fcitx() {
+            let method = match action {
+                "sync" => "StartWebDavSync",
+                "merge" => "MergePendingSync",
+                "deploy" => "QiwoDeploy",
+                _ => {
+                    return super::UiSummary {
+                        ok: false,
+                        text: "同步操作无效".into(),
+                    }
+                }
+            };
+            return super::fcitx::action(method);
+        }
+        let request = match action {
+            "sync" => "SYNC\n",
+            "merge" => "MERGE\n",
+            "deploy" => "DEPLOY\n",
+            _ => "",
+        };
+        if request.is_empty() {
+            Err("同步操作无效".into())
+        } else {
+            ibus_call(request, true)
+        }
+    };
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    let result = {
+        use std::process::{Command, Stdio};
+        let flags = if cfg!(target_os = "windows") {
+            ["/sync", "/merge-pending", "/deploy"]
+        } else {
+            ["--safe-sync", "--merge-pending", "--safe-deploy"]
+        };
+        let flag = match action {
+            "sync" => flags[0],
+            "merge" => flags[1],
+            "deploy" => flags[2],
+            _ => {
+                return super::UiSummary {
+                    ok: false,
+                    text: "同步操作无效".into(),
+                }
+            }
+        };
+        let mut command = Command::new(executable().unwrap());
+        command
+            .arg(flag)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000);
+        }
+        // Waiting for input idle has no deadline. Cancellation is scoped through
+        // the persistent task ID; never kill an in-progress native write.
+        command
+            .status()
+            .map_err(|_| "无法启动输入法任务".into())
+            .and_then(|status| {
+                if status.success() {
+                    Ok("任务已完成，请查看文件同步、词库合并和待部署状态".into())
+                } else {
+                    Err(
+                        "任务未全部完成或已取消；已下载内容及待处理记录已保留，请查看各阶段状态"
+                            .into(),
+                    )
+                }
+            })
+    };
+    match result {
+        Ok(text) => super::UiSummary { ok: true, text },
+        Err(text) => super::UiSummary { ok: false, text },
     }
 }
 

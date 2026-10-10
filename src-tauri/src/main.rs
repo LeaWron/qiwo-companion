@@ -16,6 +16,7 @@ mod fcitx;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod fcitx_update;
 mod native_management;
+mod sync_state;
 
 static FRONTEND_FCITX: OnceLock<bool> = OnceLock::new();
 
@@ -53,6 +54,10 @@ async fn fcitx_work<T: Send + 'static>(
 
 #[tauri::command]
 async fn frontend_info() -> Result<serde_json::Value, String> {
+    let sync_supported =
+        tauri::async_runtime::spawn_blocking(native_management::sync_apply_supported)
+            .await
+            .unwrap_or(false);
     let cleanup_supported =
         tauri::async_runtime::spawn_blocking(native_management::cleanup_supported)
             .await
@@ -62,6 +67,7 @@ async fn frontend_info() -> Result<serde_json::Value, String> {
         let info = fcitx_work(fcitx::info).await??;
         let mut result = serde_json::to_value(info).map_err(|_| "无法读取输入法信息")?;
         result["cleanupSupported"] = serde_json::json!(cleanup_supported);
+        result["syncApplySupported"] = serde_json::json!(sync_supported);
         result["cleanupReason"] = serde_json::json!(if cleanup_supported {
             ""
         } else {
@@ -77,7 +83,7 @@ async fn frontend_info() -> Result<serde_json::Value, String> {
     Ok(
         serde_json::json!({"frontend": if cfg!(target_os = "linux") { "ibus-rime" } else { "platform-default" },
         "userDir": rime_user_dir(), "companionVersion": env!("CARGO_PKG_VERSION"),
-        "imeVersion": installed_ime_version(), "cleanupSupported": cleanup_supported,
+        "imeVersion": installed_ime_version(), "cleanupSupported": cleanup_supported, "syncApplySupported": sync_supported,
         "cleanupReason": if cleanup_supported { "" } else { native_management::NEED_UPDATE }}),
     )
 }
@@ -105,6 +111,14 @@ async fn fcitx_cancel() -> Result<bool, String> {
 fn rime_user_dir() -> PathBuf {
     #[cfg(target_os = "windows")]
     {
+        use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+        if let Ok(key) = RegKey::predef(HKEY_CURRENT_USER).open_subkey("Software\\Qiwo") {
+            if let Ok(value) = key.get_value::<String, _>("RimeUserDir") {
+                if PathBuf::from(&value).is_absolute() {
+                    return PathBuf::from(value);
+                }
+            }
+        }
         dirs::config_dir()
             .unwrap_or_else(|| PathBuf::from("."))
             .join("Rime")
@@ -952,137 +966,60 @@ fn sync_gate() -> &'static tokio::sync::Mutex<()> {
 }
 
 async fn perform_sync(mode: &str, config: WebDavConfig) -> UiSummary {
-    #[cfg(all(unix, not(target_os = "macos")))]
-    if is_fcitx() {
-        if mode != "sync" {
-            return UiSummary {
-                ok: false,
-                text: "fcitx5 使用完整同步，请使用立即同步".into(),
-            };
-        }
-        return fcitx_work(|| fcitx::action("StartWebDavSync"))
-            .await
-            .unwrap_or_else(|text| UiSummary { ok: false, text });
-    }
     let Ok(_guard) = sync_gate().try_lock() else {
         return UiSummary {
             ok: false,
-            text: "已有一次同步在进行中".into(),
+            text: "已有同步或内容任务在进行中".into(),
         };
     };
+    if mode == "sync" {
+        return tauri::async_runtime::spawn_blocking(|| native_management::sync_action("sync"))
+            .await
+            .unwrap_or_else(|_| UiSummary {
+                ok: false,
+                text: "同步任务异常，已应用内容与待处理记录已保留".into(),
+            });
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if is_fcitx() {
+        return UiSummary {
+            ok: false,
+            text: "请使用立即同步，由输入法安全导出及合并词库".into(),
+        };
+    }
     let Some(remote_url) = config.remote_url() else {
         return UiSummary {
             ok: false,
             text: "尚未配置服务器地址".into(),
         };
     };
-    // 「立即同步」优先委托输入法本体：进程内 librime 编排完整四步曲
-    // （sync_user_data 导出 → WebDAV 双向 → sync_user_data 合并 → deploy），
-    // 且读取同一份连接配置。companion 直连 SyncEngine 只覆盖文件层，
-    // 作为输入法未安装/未运行时的退化路径。
-    if mode == "sync" {
-        #[cfg(target_os = "windows")]
-        {
-            if let Some(deployer) = find_qiwo_deployer() {
-                return tauri::async_runtime::spawn_blocking(move || {
-                    match std::process::Command::new(&deployer).arg("/sync").status() {
-                        Ok(status) if status.success() => UiSummary {
-                            ok: true,
-                            text: "已完成完整同步（词库快照导出/合并 + 配置 + 重新部署）".into(),
-                        },
-                        Ok(status) => UiSummary {
-                            ok: false,
-                            text: format!("QiwoDeployer /sync 退出码 {status}"),
-                        },
-                        Err(e) => UiSummary {
-                            ok: false,
-                            text: format!("启动 QiwoDeployer 失败：{e}"),
-                        },
-                    }
-                })
-                .await
-                .unwrap_or(UiSummary {
-                    ok: false,
-                    text: "同步任务异常终止".into(),
-                });
-            }
-        }
-        #[cfg(target_os = "macos")]
-        {
-            if let Some(summary) = mac_delegate_full_sync() {
-                return summary;
-            }
-        }
-    }
     let mode = match mode {
         "push" => SyncMode::Push,
         "pull" => SyncMode::Pull,
-        _ => SyncMode::Sync,
+        _ => {
+            return UiSummary {
+                ok: false,
+                text: "同步模式无效".into(),
+            }
+        }
     };
+    let user_dir = rime_user_dir();
+    let actor = qiwo_sync::installation::installed_device_id(&user_dir).unwrap_or(config.device_id);
     let request = SyncRequest {
         frontend: desktop_frontend(),
-        rime_user_dir: rime_user_dir(),
+        rime_user_dir: user_dir,
         remote_url: Some(remote_url),
-        username: (!config.username.is_empty()).then(|| config.username.clone()),
-        password: (!config.password.is_empty()).then(|| config.password.clone()),
-        device_id: config.device_id.clone(),
+        username: (!config.username.is_empty()).then_some(config.username),
+        password: (!config.password.is_empty()).then_some(config.password),
+        device_id: actor,
         mode,
         frost_dir: None,
         dry_run: false,
     };
     match SyncEngine::new().execute(request).await {
-        Ok(summary) => {
-            let mut text = format!(
-                "上传 {}，下载 {}，冲突备份 {}",
-                summary.uploaded, summary.downloaded, summary.conflicts_backed_up
-            );
-            // 拉取到内容后自动重部署，使配置立即生效
-            if summary.downloaded > 0 {
-                match redeploy_frontend() {
-                    Ok(msg) => text.push_str(&format!("；{msg}")),
-                    Err(msg) => text.push_str(&format!("；{msg}")),
-                }
-            }
-            UiSummary { ok: true, text }
-        }
-        Err(e) => UiSummary {
-            ok: false,
-            text: format!("{e:#}"),
-        },
-    }
-}
-
-/// 已安装且在运行的 Qiwo.app 才能接收分布式通知；否则退化为文件级同步。
-#[cfg(target_os = "macos")]
-fn mac_delegate_full_sync() -> Option<UiSummary> {
-    let app = std::path::Path::new("/Library/Input Methods/Qiwo.app/Contents/MacOS/Qiwo");
-    if !app.exists() {
-        return None;
-    }
-    let running = std::process::Command::new("pgrep")
-        .args(["-x", "Qiwo"])
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
-    if !running {
-        return None;
-    }
-    match std::process::Command::new(app)
-        .arg("--webdav-sync")
-        .status()
-    {
-        Ok(status) if status.success() => Some(UiSummary {
-            ok: true,
-            text: "已通知齐我输入法执行完整同步（后台进行，含词库快照与重新部署）".into(),
-        }),
-        Ok(status) => Some(UiSummary {
-            ok: false,
-            text: format!("通知齐我输入法失败，退出码 {status}"),
-        }),
-        Err(e) => Some(UiSummary {
-            ok: false,
-            text: format!("启动 Qiwo 失败：{e}"),
-        }),
+        Ok(summary) => UiSummary { ok: true, text: format!("文件同步完成：上传 {}，下载 {}，本机实际变更 {}。词库合并及配置部署请查看待处理状态。",
+            summary.uploaded, summary.downloaded, summary.applied_changes.len()) },
+        Err(_) => UiSummary { ok: false, text: "文件同步未全部完成；已应用内容及待合并、待部署记录已保留".into() },
     }
 }
 
@@ -1230,19 +1167,21 @@ async fn rime_dir_display() -> Result<String, String> {
     Ok(rime_user_dir().display().to_string())
 }
 
-/// 触发输入法前端重新部署，使同步下来的配置立即生效。
+/// Explicit deployment, serialized by the native host and acknowledged by batch.
 #[tauri::command]
 async fn redeploy() -> UiSummary {
-    #[cfg(all(unix, not(target_os = "macos")))]
-    if is_fcitx() {
-        return fcitx_work(|| fcitx::action("QiwoDeploy"))
-            .await
-            .unwrap_or_else(|text| UiSummary { ok: false, text });
-    }
-    match redeploy_frontend() {
-        Ok(text) => UiSummary { ok: true, text },
-        Err(text) => UiSummary { ok: false, text },
-    }
+    let Ok(_guard) = sync_gate().try_lock() else {
+        return UiSummary {
+            ok: false,
+            text: "另一项同步或内容任务正在进行".into(),
+        };
+    };
+    tauri::async_runtime::spawn_blocking(|| native_management::sync_action("deploy"))
+        .await
+        .unwrap_or_else(|_| UiSummary {
+            ok: false,
+            text: "部署任务异常，待部署提醒已保留".into(),
+        })
 }
 
 #[cfg(target_os = "windows")]
@@ -1256,40 +1195,6 @@ fn find_qiwo_deployer() -> Option<std::path::PathBuf> {
     let root: String = key.get_value("QiwoRoot").ok()?;
     let deployer = std::path::Path::new(&root).join("QiwoDeployer.exe");
     deployer.exists().then_some(deployer)
-}
-
-#[cfg(target_os = "windows")]
-fn redeploy_frontend() -> Result<String, String> {
-    let deployer =
-        find_qiwo_deployer().ok_or("未找到齐我输入法安装信息（注册表 Software\\Qiwo）")?;
-    std::process::Command::new(&deployer)
-        .arg("/deploy")
-        .spawn()
-        .map_err(|e| format!("启动部署器失败：{e}"))?;
-    Ok("已触发重新部署".into())
-}
-
-#[cfg(target_os = "macos")]
-fn redeploy_frontend() -> Result<String, String> {
-    let app = std::path::Path::new("/Library/Input Methods/Qiwo.app/Contents/MacOS/Qiwo");
-    if !app.exists() {
-        return Err("未找到齐我输入法（/Library/Input Methods/Qiwo.app）".into());
-    }
-    std::process::Command::new(app)
-        .arg("--reload")
-        .status()
-        .map_err(|e| format!("启动 Qiwo 失败：{e}"))?;
-    Ok("已通知齐我输入法重新部署".into())
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-fn redeploy_frontend() -> Result<String, String> {
-    // ibus 重启后引擎重新加载用户目录（部署在引擎启动时自动进行）
-    std::process::Command::new("ibus")
-        .arg("restart")
-        .status()
-        .map_err(|e| format!("重启 ibus 失败：{e}"))?;
-    Ok("已重启 ibus 使配置生效".into())
 }
 
 // ---- 更新检查：查 qiwo-releases 里 companion-v* 的最新版 ----
@@ -1950,6 +1855,9 @@ fn main() {
             load_config,
             save_config,
             run_sync,
+            sync_state::sync_pending_state,
+            sync_state::cancel_native_sync,
+            sync_state::merge_pending_sync,
             inspect_sync_content,
             cleanup::preview_sync_cleanup,
             cleanup::execute_sync_cleanup,
