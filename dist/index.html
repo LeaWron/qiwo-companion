@@ -137,6 +137,7 @@
         <label><input id="cleanupPaused" type="checkbox" class="cleanup-select" />我已暂停其他设备同步，并会保持暂停直到本次清理结束</label>
         <label><input id="cleanupApproved" type="checkbox" class="cleanup-select" />我已核对文件及目录，确认先备份再清理这些弃用残留</label>
         <button id="executeCleanup" disabled>备份并清理</button>
+        <button id="cancelCleanup" class="secondary cleanup-action" disabled>取消清理</button>
         <button id="closeCleanupPreview" class="secondary cleanup-action">关闭预览</button>
       </section>
       <div id="contentFiles" class="inventory-list"></div>
@@ -186,6 +187,8 @@ async function showTaskReply(summary) {
 }
 
 let fcitx = false;
+let cleanupSupported = false;
+let cleanupReason = "";
 let systemInstalled = false;
 let ready = false;
 let savedConfig = null;
@@ -236,6 +239,8 @@ async function pollTask() {
 async function init() {
   const info = await invoke("frontend_info");
   fcitx = info.frontend === "fcitx5-rime";
+  cleanupSupported = !!info.cleanupSupported;
+  cleanupReason = info.cleanupReason || "请更新并启动齐我输入法本体，以启用清理";
   systemInstalled = !!info.systemInstall;
 
   const assistantVersion = info.companionVersion || "未知";
@@ -440,7 +445,7 @@ let contentInventory = null;
 let contentLimit = 100;
 let contentRevision = 0;
 let cleanupRevision = 0;
-let cleanupBusy = false, cleanupPlan = null;
+let cleanupBusy = false, cleanupPlan = null, activeCleanupId = null;
 const cleanupSelection = new Set();
 const issueLabels = { untracked: "云端未被清单记录", "missing-remote": "清单记录但云端缺失",
   excluded: "不在当前同步范围", "local-unknown": "本地状态未知" };
@@ -539,7 +544,7 @@ function renderContent(inventory) {
     card.appendChild(contentNode("div", device.fileCount + " 个文件 · 本机 " + bytesLabel(device.localBytes) + " · 云端 " + bytesLabel(device.remoteBytes) +
       (device.unknownRemoteSizes ? "（部分大小未知）" : ""), "inventory-meta"));
     card.appendChild(contentNode("div", "最近文件修改：" + dateLabel(device.latestFileModifiedAt) + "；最近同步：" + dateLabel(device.lastSyncAt), "inventory-meta"));
-    if (fcitx && !device.isCurrent) {
+    if (cleanupSupported && !device.isCurrent) {
       const button = contentNode("button", "预览清理此设备残留", "secondary cleanup-action");
       button.onclick = () => previewCleanup({ kind: "device", deviceId: device.id });
       card.appendChild(button);
@@ -567,6 +572,7 @@ $("inspectContent").onclick = async () => {
     const result = await invoke("inspect_sync_content", { config: { ...savedConfig } });
     if (revision !== contentRevision) return;
     renderContent(result);
+    if (!cleanupSupported) $("contentWarnings").textContent += "\n" + cleanupReason;
     $("contentStatus").textContent = (result.localComplete && result.remoteComplete ? "扫描完成" : "扫描结束，结果不完整") +
       " · " + dateLabel(result.scannedAt) + "。同步期间内容可能变化，可刷新核对。";
   } catch (error) {
@@ -586,7 +592,7 @@ for (const id of ["contentSearch", "contentDeviceFilter", "contentIssueFilter"])
 }
 $("contentMore").onclick = () => { contentLimit += 100; renderContentFiles(); };
 function selectableForCleanup(file) {
-  return fcitx && file.deviceId && file.category !== "metadata" && !file.path.split("/").some(part => part.startsWith(".")) &&
+  return cleanupSupported && file.deviceId && file.category !== "metadata" && !file.path.split("/").some(part => part.startsWith(".")) &&
     !file.path.startsWith("sync/" + contentInventory.currentDeviceId + "/") &&
     !["installation.yaml", "user.yaml"].includes(file.path);
 }
@@ -607,7 +613,7 @@ function updateCleanupApproval() {
   $("executeCleanup").disabled = !ready || !cleanupPlan || cleanupBusy || updateBusy || !$("cleanupPaused").checked || !$("cleanupApproved").checked;
 }
 async function previewCleanup(selection) {
-  if (!fcitx || !ready || cleanupBusy || contentBusy || updateBusy || !contentInventory) return;
+  if (!cleanupSupported || !ready || cleanupBusy || contentBusy || updateBusy || !contentInventory) return;
   cleanupBusy = true; cleanupPlan = null;
   const revision = ++cleanupRevision, contentSnapshot = contentRevision;
   $("cleanupApproved").checked = $("cleanupPaused").checked = false;
@@ -638,9 +644,11 @@ $("cleanupPaused").onchange = $("cleanupApproved").onchange = updateCleanupAppro
 $("executeCleanup").onclick = async () => {
   if (!ready || cleanupBusy || updateBusy || !cleanupPlan || !$("cleanupPaused").checked || !$("cleanupApproved").checked) return;
   const id = cleanupPlan.id, revision = cleanupRevision;
-  cleanupBusy = true; cleanupPlan = null;
+  cleanupBusy = true; cleanupPlan = null; activeCleanupId = id;
   updateCleanupCount(); updateCleanupApproval();
   $("cleanupPaused").disabled = $("cleanupApproved").disabled = $("closeCleanupPreview").disabled = true;
+  $("cancelCleanup").disabled = false;
+  for (const action of ACTIONS) $(action).disabled = true;
   $("cleanupOutcome").textContent = "正在备份并清理，请保持其他设备暂停同步…";
   try {
     const result = await invoke("execute_sync_cleanup", { id, otherSyncPaused: true });
@@ -653,11 +661,24 @@ $("executeCleanup").onclick = async () => {
   } catch (error) {
     if (revision === cleanupRevision) $("cleanupOutcome").textContent = String(error) + "\n请等待任务结束后重新扫描，不要重复执行旧预览。";
   } finally {
-    cleanupBusy = false;
+    cleanupBusy = false; activeCleanupId = null;
+    $("cancelCleanup").disabled = true;
+    for (const action of ACTIONS) $(action).disabled = !ready || (fcitx && ["push", "pull"].includes(action));
     $("cleanupPaused").disabled = $("cleanupApproved").disabled = $("closeCleanupPreview").disabled = false;
     $("cleanupPaused").checked = $("cleanupApproved").checked = false;
     updateCleanupCount(); updateCleanupApproval();
   }
+};
+
+$("cancelCleanup").onclick = async () => {
+  if (!cleanupBusy || !activeCleanupId) return;
+  $("cancelCleanup").disabled = true;
+  try {
+    const accepted = await invoke("cancel_sync_cleanup", { id: activeCleanupId });
+    $("cleanupOutcome").textContent = accepted
+      ? "已请求取消，正在等待任务停止。已完成的清理不会回滚；请保留备份并重新扫描。"
+      : "任务已结束或尚未开始执行，请稍后核对结果。";
+  } catch (error) { $("cleanupOutcome").textContent = String(error); $("cancelCleanup").disabled = false; }
 };
 
 const initialized = init();

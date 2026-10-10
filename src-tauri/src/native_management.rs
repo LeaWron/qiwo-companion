@@ -1,0 +1,227 @@
+//! Platform adapters for one shared cleanup workflow. Old native binaries are
+//! never probed with unknown commands (older IBus treats every request as sync).
+use std::{fs, path::Path};
+
+pub const PROTOCOL: &str = "qiwo-cleanup-v2";
+pub const NEED_UPDATE: &str = "请更新并启动齐我输入法本体，再重新打开助手以启用清理";
+
+fn command_marker(path: &Path, command: &str, wide: bool) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() > 128 * 1024 * 1024 {
+        return false;
+    }
+    let Ok(bytes) = fs::read(path) else {
+        return false;
+    };
+    let marker = if wide {
+        command.encode_utf16().flat_map(u16::to_le_bytes).collect()
+    } else {
+        command.as_bytes().to_vec()
+    };
+    bytes.windows(marker.len()).any(|window| window == marker)
+}
+
+#[cfg(target_os = "linux")]
+pub fn ibus_call(request: &str, management: bool) -> Result<String, String> {
+    use std::{
+        io::{Read, Write},
+        net::Shutdown,
+        os::fd::AsRawFd,
+        os::unix::net::UnixStream,
+        time::Duration,
+    };
+    let path = gio::glib::user_runtime_dir().join("qiwo-ibus-rime-sync.sock");
+    let mut stream = UnixStream::connect(path).map_err(|_| NEED_UPDATE.to_owned())?;
+    let mut peer: libc::ucred = unsafe { std::mem::zeroed() };
+    let mut size = std::mem::size_of_val(&peer) as libc::socklen_t;
+    let result = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut peer as *mut libc::ucred).cast(),
+            &mut size,
+        )
+    };
+    if result != 0 || peer.uid != unsafe { libc::geteuid() } {
+        return Err("输入法连接身份不一致".into());
+    }
+    if management
+        && !command_marker(
+            Path::new(&format!("/proc/{}/exe", peer.pid)),
+            PROTOCOL,
+            false,
+        )
+    {
+        return Err(NEED_UPDATE.into());
+    }
+    stream
+        .set_read_timeout(Some(Duration::from_secs(if request == "CAPS\n" {
+            5
+        } else {
+            210
+        })))
+        .map_err(|_| "无法配置输入法连接")?;
+    stream
+        .set_write_timeout(Some(Duration::from_secs(5)))
+        .map_err(|_| "无法配置输入法连接")?;
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|_| "无法提交输入法任务")?;
+    stream
+        .shutdown(Shutdown::Write)
+        .map_err(|_| "无法提交输入法任务")?;
+    let mut response = String::new();
+    stream
+        .take(65537)
+        .read_to_string(&mut response)
+        .map_err(|_| "输入法任务结果待确认，请重新扫描")?;
+    if response.len() > 65536 {
+        return Err("输入法响应过大".into());
+    }
+    if let Some(text) = response.strip_prefix("OK\n") {
+        Ok(text.trim().into())
+    } else {
+        Err(response
+            .strip_prefix("ERROR\n")
+            .unwrap_or("输入法响应无效")
+            .trim()
+            .into())
+    }
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn executable() -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        super::find_qiwo_deployer()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Some("/Library/Input Methods/Qiwo.app/Contents/MacOS/Qiwo".into())
+    }
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn native_command(args: &[&str]) -> Result<std::process::Output, String> {
+    use std::{
+        process::{Command, Stdio},
+        thread,
+        time::{Duration, Instant},
+    };
+    let exe = executable().ok_or(NEED_UPDATE)?;
+    let marker = if cfg!(target_os = "windows") {
+        "/cleanup-capability"
+    } else {
+        "--cleanup-capability"
+    };
+    if !command_marker(&exe, marker, cfg!(target_os = "windows")) {
+        return Err(NEED_UPDATE.into());
+    }
+    let mut command = Command::new(exe);
+    command
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    let mut child = command.spawn().map_err(|_| "无法启动输入法管理接口")?;
+    let deadline = Instant::now() + Duration::from_secs(if args.len() == 1 { 5 } else { 210 });
+    while child
+        .try_wait()
+        .map_err(|_| "输入法任务状态异常")?
+        .is_none()
+    {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("输入法任务结果待确认，请等待任务结束后重新扫描".into());
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    child
+        .wait_with_output()
+        .map_err(|_| "无法读取输入法任务结果".into())
+}
+
+pub fn cleanup_supported() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        if super::is_fcitx() {
+            return super::fcitx::cleanup_capable();
+        }
+        ibus_call("CAPS\n", true).is_ok_and(|reply| reply == PROTOCOL)
+    }
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    {
+        let flag = if cfg!(target_os = "windows") {
+            "/cleanup-capability"
+        } else {
+            "--cleanup-capability"
+        };
+        native_command(&[flag]).is_ok_and(|output| {
+            output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == PROTOCOL
+        })
+    }
+}
+
+pub fn execute_cleanup(id: &str) -> Result<(), String> {
+    if id.len() != 64
+        || id
+            .bytes()
+            .any(|b| !b.is_ascii_digit() && !(b'a'..=b'f').contains(&b))
+    {
+        return Err("清理任务 ID 无效".into());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if super::is_fcitx() {
+            return super::fcitx::managed_run(id);
+        }
+        ibus_call(&format!("CLEANUP {id}\n"), true).map(|_| ())
+    }
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    {
+        let flag = if cfg!(target_os = "windows") {
+            "/cleanup"
+        } else {
+            "--cleanup"
+        };
+        if native_command(&[flag, id])?.status.success() {
+            Ok(())
+        } else {
+            Err("清理未完成，请等待其他任务结束，再重新扫描并核对备份".into())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn old_native_programs_are_rejected_before_any_unknown_command() {
+        let path = std::env::temp_dir().join(format!("qiwo-native-marker-{}", std::process::id()));
+        fs::write(&path, b"legacy input method with only SYNC support").unwrap();
+        assert!(!command_marker(&path, "/cleanup-capability", true));
+        assert!(!command_marker(&path, PROTOCOL, false));
+        fs::write(
+            &path,
+            "/cleanup-capability"
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        assert!(command_marker(&path, "/cleanup-capability", true));
+        assert!(!command_marker(&path, "/cleanup-capability", false));
+        fs::write(&path, PROTOCOL).unwrap();
+        assert!(command_marker(&path, PROTOCOL, false));
+        fs::remove_file(path).unwrap();
+    }
+}

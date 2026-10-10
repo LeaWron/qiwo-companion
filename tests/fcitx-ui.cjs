@@ -15,7 +15,7 @@ async function scenario(frontend, disconnect = false) {
     calls.push([name, args]);
     if (name === 'frontend_info') {
       if (disconnect) throw new Error('instance unavailable');
-      return { frontend, userDir: '/fixture/data', configFile: '/fixture/config', version: 'trial', deviceId };
+      return { frontend, cleanupSupported: true, userDir: '/fixture/data', configFile: '/fixture/config', version: 'trial', deviceId };
     }
     if (name === 'load_config') return { serverUrl: 'http://127.0.0.1/dav', password: ' secret ', deviceId: 'native-id', autoSyncMinutes: 30 };
     if (name === 'save_config') { deviceId = args.config.deviceId.toLowerCase().replaceAll(' ', '-'); }

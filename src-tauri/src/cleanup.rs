@@ -10,8 +10,8 @@ async fn context() -> Result<SyncRequest, String> {
     #[cfg(all(unix, not(target_os = "macos")))]
     if super::is_fcitx() {
         return super::fcitx_work(|| {
-            if !super::fcitx::managed_capable() {
-                return Err("请重启新版 fcitx5 试用环境后再清理".into());
+            if !super::fcitx::cleanup_capable() {
+                return Err("请更新并重启齐我输入法本体后再清理".into());
             }
             let info = super::fcitx::info()?;
             let config = super::fcitx::probe_config(super::fcitx::load()?)?;
@@ -29,7 +29,27 @@ async fn context() -> Result<SyncRequest, String> {
         })
         .await?;
     }
-    Err("此版本仅支持通过 fcitx5 原生任务清理；当前平台可继续只读查看".into())
+    tauri::async_runtime::spawn_blocking(|| {
+        if !super::native_management::cleanup_supported() {
+            return Err(super::native_management::NEED_UPDATE.into());
+        }
+        let config = super::platform_load();
+        let root = super::rime_user_dir();
+        let id = qiwo_sync::installation::installed_device_id(&root).map_err(|e| e.to_string())?;
+        Ok(SyncRequest {
+            frontend: super::desktop_frontend(),
+            rime_user_dir: root,
+            remote_url: config.remote_url(),
+            username: (!config.username.is_empty()).then_some(config.username),
+            password: (!config.password.is_empty()).then_some(config.password),
+            device_id: id,
+            mode: SyncMode::Sync,
+            frost_dir: None,
+            dry_run: false,
+        })
+    })
+    .await
+    .map_err(|_| "输入法管理接口异常")?
 }
 
 #[tauri::command]
@@ -60,6 +80,9 @@ pub async fn execute_sync_cleanup(id: String, other_sync_paused: bool) -> Result
     if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("清理任务 ID 无效".into());
     }
+    let _gate = super::sync_gate()
+        .try_lock()
+        .map_err(|_| "请等待当前同步或清理任务结束")?;
     let request = context().await?;
     let bytes = local::read(
         &request.rime_user_dir,
@@ -77,13 +100,34 @@ pub async fn execute_sync_cleanup(id: String, other_sync_paused: bool) -> Result
     if plan_id != id {
         return Err("清理任务身份不一致".into());
     }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let task_id = id.clone();
-        super::fcitx_work(move || super::fcitx::managed_run(&task_id)).await??;
+    let reply_path = local::safe_path(
+        &request.rime_user_dir,
+        &format!(".qiwo-sync/managed-requests/{id}.result.json"),
+    )
+    .map_err(|e| e.to_string())?;
+    if reply_path.exists() {
+        std::fs::remove_file(reply_path).map_err(|_| "无法清除旧任务响应")?;
     }
-    #[cfg(any(target_os = "windows", target_os = "macos"))]
-    return Err("此平台尚未接入清理任务".into());
+    let task_id = id.clone();
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
+        super::native_management::execute_cleanup(&task_id)
+    })
+    .await
+    .map_err(|_| "输入法清理任务异常")?;
+    if let Err(error) = outcome {
+        if let Ok(bytes) = local::read(
+            &request.rime_user_dir,
+            &format!(".qiwo-sync/managed-requests/{id}.result.json"),
+            65536,
+        ) {
+            if let Ok(reply) = serde_json::from_slice::<Value>(&bytes) {
+                if let Some(message) = reply["message"].as_str() {
+                    return Err(message.into());
+                }
+            }
+        }
+        return Err(error);
+    }
     let bytes = local::read(
         &request.rime_user_dir,
         &format!(".qiwo-sync/cleanup-backups/{id}/result.json"),
@@ -91,6 +135,39 @@ pub async fn execute_sync_cleanup(id: String, other_sync_paused: bool) -> Result
     )
     .map_err(|_| "清理结果未确认，请等待任务结束后重新扫描")?;
     serde_json::from_slice(&bytes).map_err(|_| "清理结果无法读取，请重新扫描".into())
+}
+
+#[tauri::command]
+pub async fn cancel_sync_cleanup(id: String) -> Result<bool, String> {
+    if id.len() != 64
+        || id
+            .bytes()
+            .any(|b| !b.is_ascii_digit() && !(b'a'..=b'f').contains(&b))
+    {
+        return Err("清理任务 ID 无效".into());
+    }
+    let request = context().await?;
+    let bytes = local::read(
+        &request.rime_user_dir,
+        &format!(".qiwo-sync/managed-requests/{id}.json"),
+        4 * 1024 * 1024,
+    )
+    .map_err(|e| e.to_string())?;
+    let job: Job = serde_json::from_slice(&bytes).map_err(|_| "管理任务损坏")?;
+    if !matches!(job, Job::CleanupResiduals { ref plan } if plan.id == id) {
+        return Err("清理任务身份不一致".into());
+    }
+    #[cfg(target_os = "linux")]
+    if super::is_fcitx() {
+        return super::fcitx_work(move || super::fcitx::cancel_managed(&id)).await?;
+    }
+    local::atomic_write(
+        &request.rime_user_dir,
+        &format!(".qiwo-sync/managed-requests/{id}.cancel"),
+        b"",
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(true)
 }
 
 #[cfg(all(test, unix, not(target_os = "macos")))]

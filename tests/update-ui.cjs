@@ -21,8 +21,8 @@ async function scenario({ ok, restartRequired }) {
   let state = { state: 'idle', startedAt: 0, version: '0.1.3', restartRequired: false };
   const invoke = async (name, args) => {
     calls.push([name, args]);
-    if (name === 'frontend_info') return { frontend: 'fcitx5-rime', systemInstall: true,
-      companionVersion: '0.1.11', packageVersion: '0.1.2', version: 'Rime', userDir: '/fixture/rime', configFile: '/fixture/config', deviceId: 'fixture' };
+    if (name === 'frontend_info') return { frontend: 'fcitx5-rime', cleanupSupported: true, systemInstall: true,
+      companionVersion: '0.1.12', packageVersion: '0.1.2', version: 'Rime', userDir: '/fixture/rime', configFile: '/fixture/config', deviceId: 'fixture' };
     if (name === 'load_config') return { serverUrl: '', remotePath: '', username: '', password: '', deviceId: 'fixture', autoSyncMinutes: 0 };
     if (name === 'fcitx_status') {
       assert(engineAvailable, 'native polling must pause while the engine is stopped');
@@ -45,7 +45,7 @@ async function scenario({ ok, restartRequired }) {
     setInterval: fn => { poll = fn; } });
   vm.runInContext(html.match(/<script>([\s\S]*?)<\/script>/)[1], context);
   await new Promise(setImmediate);
-  assert.match(sub.textContent, /齐我助手 0\.1\.11 · Fcitx5 0\.1\.2/);
+  assert.match(sub.textContent, /齐我助手 0\.1\.12 · Fcitx5 0\.1\.2/);
   assert.equal(calls.filter(([name]) => name === 'check_update').length, 1, 'installed settings automatically check updates');
   let button = nodes.get('status').children.find(n => n.textContent === '立即更新');
   assert(button);

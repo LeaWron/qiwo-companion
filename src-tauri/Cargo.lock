@@ -2886,11 +2886,12 @@ dependencies = [
 
 [[package]]
 name = "qiwo-companion"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "base64 0.22.1",
  "dirs 5.0.1",
  "gio",
+ "libc",
  "plist",
  "qiwo-sync",
  "reqwest 0.12.28",

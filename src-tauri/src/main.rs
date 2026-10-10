@@ -15,6 +15,7 @@ mod cleanup;
 mod fcitx;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod fcitx_update;
+mod native_management;
 
 static FRONTEND_FCITX: OnceLock<bool> = OnceLock::new();
 
@@ -52,10 +53,20 @@ async fn fcitx_work<T: Send + 'static>(
 
 #[tauri::command]
 async fn frontend_info() -> Result<serde_json::Value, String> {
+    let cleanup_supported =
+        tauri::async_runtime::spawn_blocking(native_management::cleanup_supported)
+            .await
+            .unwrap_or(false);
     #[cfg(all(unix, not(target_os = "macos")))]
     if is_fcitx() {
         let info = fcitx_work(fcitx::info).await??;
         let mut result = serde_json::to_value(info).map_err(|_| "无法读取输入法信息")?;
+        result["cleanupSupported"] = serde_json::json!(cleanup_supported);
+        result["cleanupReason"] = serde_json::json!(if cleanup_supported {
+            ""
+        } else {
+            native_management::NEED_UPDATE
+        });
         result["companionVersion"] = serde_json::json!(env!("CARGO_PKG_VERSION"));
         result["systemInstall"] = serde_json::json!(fcitx_update::installed_context());
         if let Some(local) = fcitx_update::local() {
@@ -66,7 +77,8 @@ async fn frontend_info() -> Result<serde_json::Value, String> {
     Ok(
         serde_json::json!({"frontend": if cfg!(target_os = "linux") { "ibus-rime" } else { "platform-default" },
         "userDir": rime_user_dir(), "companionVersion": env!("CARGO_PKG_VERSION"),
-        "imeVersion": installed_ime_version()}),
+        "imeVersion": installed_ime_version(), "cleanupSupported": cleanup_supported,
+        "cleanupReason": if cleanup_supported { "" } else { native_management::NEED_UPDATE }}),
     )
 }
 
@@ -1103,6 +1115,12 @@ async fn inspect_sync_content(
             (config, rime_user_dir())
         }
     };
+    let mut config = config;
+    if !is_fcitx() {
+        if let Ok(actor) = qiwo_sync::installation::installed_device_id(&user_dir) {
+            config.device_id = actor;
+        }
+    }
     let url = config.remote_url().ok_or("请先保存 WebDAV 连接配置")?;
     let mut inventory = qiwo_sync::inventory::inspect(
         &user_dir,
@@ -1935,6 +1953,7 @@ fn main() {
             inspect_sync_content,
             cleanup::preview_sync_cleanup,
             cleanup::execute_sync_cleanup,
+            cleanup::cancel_sync_cleanup,
             probe,
             redeploy,
             rime_dir_display,

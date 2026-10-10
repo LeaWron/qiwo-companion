@@ -127,3 +127,7 @@ Fcitx5 模式通过 `qiwo-companion --frontend fcitx5-rime` 连接原生引擎�
 助手使用一条 `companion-v*` 版本线，各平台编译同一提交。三端构建均成功、必需的 Windows 便携程序 / macOS app / Linux deb 均上传并校验后，才公开通用版本；`companion-manifest.json` 记录统一版本、源码提交和附件 SHA-256。中间产物保持草稿，不能进入更新和打包渠道。
 
 Windows、macOS、IBus 在 `companion.lock.json` 固定通用版本与源码提交，Fcitx5 在 `sources.lock.json` 固定相同基线；用 `tools/companion_release.py fetch` 下载并验证，禁止各自取“最新”。Fcitx5 因发行版依赖需要从同一提交重新编译，但正式发布前必须核对同版本通用发布清单。界面分别显示助手版本和输入法版本；Fcitx5 检查更新同时报告通用助手状态，安装仍由输入法整包完成。
+
+## 跨端同步内容管理（0.1.12）
+
+Windows、macOS、IBus、Fcitx5 共用清理预览、确认、备份、执行、报告和取消清理界面。后台根据已安装且正在运行的输入法接口判断能力，不再根据平台名称开放功能。各输入法的原生任务与本机同步、部署互斥，共享核心另提供跨进程文件操作锁。取消只匹配本次预览的任务 ID，已完成的清理不回滚，备份保留。旧输入法没有新接口时显示升级提示，不向旧进程发送未知命令。

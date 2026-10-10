@@ -344,10 +344,24 @@ pub fn managed_capable() -> bool {
         .is_ok_and(|v| v == "qiwo-managed-v3-fcitx5-1")
 }
 
+pub fn cleanup_capable() -> bool {
+    client()
+        .and_then(|c| c.string("CleanupTaskCapability"))
+        .is_ok_and(|v| v == "qiwo-cleanup-v2")
+}
+
+pub fn cancel_managed(id: &str) -> Result<bool, String> {
+    client()?
+        .call_args("CancelManagedSyncTask", Some(&(id,).to_variant()))?
+        .get::<(bool,)>()
+        .map(|v| v.0)
+        .ok_or(DISCONNECTED.into())
+}
+
 pub fn managed_run(id: &str) -> Result<(), String> {
     use std::time::{Duration, Instant};
     if !managed_capable() {
-        return Err("当前输入法不支持清理任务，请重启新版试用环境".into());
+        return Err("当前输入法不支持清理任务，请更新并重启输入法本体".into());
     }
     let client = client()?;
     if busy(&client.string("GetWebDavSyncStatus")?) {
