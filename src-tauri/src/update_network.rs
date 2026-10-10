@@ -60,14 +60,14 @@ pub fn describe(error: &reqwest::Error) -> String {
         "请求超时"
     } else if error.status().is_some() {
         "HTTP 错误"
-    } else if lower.contains("dns") || lower.contains("lookup") || lower.contains("resolve") {
-        "DNS 解析失败"
     } else if lower.contains("certificate")
         || lower.contains("tls")
         || lower.contains("ssl")
         || lower.contains("unknownissuer")
     {
         "TLS 或证书验证失败"
+    } else if lower.contains("dns") || lower.contains("lookup") || lower.contains("resolve") {
+        "DNS 解析失败"
     } else if lower.contains("proxy") || lower.contains("tunnel") {
         "代理连接失败"
     } else if error.is_connect() {
