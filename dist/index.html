@@ -132,11 +132,11 @@
         <h3 id="cleanupHeading">清理预览</h3>
         <div id="cleanupDetails" role="status"></div>
         <ul id="cleanupPaths"></ul>
-        <p class="hint">只处理本次预览的文件与目录，先备份到本机，再清理云端与本机缓存，并移除确认为空的目录。不删除本地学习词库，也不会撤销其他设备已经合并的词条。设备 ID 仍可继续同步。</p>
-        <p class="hint">清理期间必须暂停其他设备同步。旧版客户端可能重新上传缓存；恢复旧设备时，仍保留的本地词库可能生成新快照。</p>
+        <p class="hint">先将所选文件备份到本机，再删除云端文件与本机缓存，并移除确认为空的目录。备份仅保存在本机，不参与同步，也不会自动删除。不删除本地学习词库，也不会撤销其他设备已经合并的词条。</p>
+        <p class="hint">清理期间必须暂停其他设备同步。本次只删除所选残留文件；旧设备再次同步时，文件可能重新出现。旧版客户端也可能重新上传缓存。</p>
         <label><input id="cleanupPaused" type="checkbox" class="cleanup-select" />我已暂停其他设备同步，并会保持暂停直到本次清理结束</label>
         <label><input id="cleanupApproved" type="checkbox" class="cleanup-select" />我已核对文件及目录，确认先备份再清理这些弃用残留</label>
-        <button id="executeCleanup" disabled>备份并清理</button>
+        <button id="executeCleanup" disabled>备份并删除所选残留</button>
         <button id="cancelCleanup" class="secondary cleanup-action" disabled>取消清理</button>
         <button id="closeCleanupPreview" class="secondary cleanup-action">关闭预览</button>
       </section>
@@ -649,13 +649,13 @@ $("executeCleanup").onclick = async () => {
   $("cleanupPaused").disabled = $("cleanupApproved").disabled = $("closeCleanupPreview").disabled = true;
   $("cancelCleanup").disabled = false;
   for (const action of ACTIONS) $(action).disabled = true;
-  $("cleanupOutcome").textContent = "正在备份并清理，请保持其他设备暂停同步…";
+  $("cleanupOutcome").textContent = "正在备份到本机并删除所选残留，请保持其他设备暂停同步…";
   try {
     const result = await invoke("execute_sync_cleanup", { id, otherSyncPaused: true });
     if (revision !== cleanupRevision) return;
     $("cleanupOutcome").textContent = "清理完成：云端 " + result.remoteDeleted.length + " 个文件，本机缓存 " + result.localRemoved.length +
       " 个文件；移除空目录：云端 " + (result.remoteDirectoriesDeleted || []).length + " 个、本机 " + (result.localDirectoriesRemoved || []).length +
-      " 个。\n备份：" + result.backupPath + "\n设备 ID 未停用；本地学习词库未清空。" +
+      " 个。\n本机备份：" + result.backupPath + "\n备份仅保存在本机，不参与同步，也不会自动删除。\n本地学习词库未清空；旧设备再次同步时，文件可能重新出现。" +
       ((result.directoriesKept || []).length ? "\n以下目录仍有内容，已保留：\n" + result.directoriesKept.join("\n") : "");
     $("cleanupPreview").hidden = true;
   } catch (error) {
