@@ -33,7 +33,10 @@ jobs:
           "QIWO_TEST_OPENSSL=$openssl" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Windows direct proxy redirect interruption and rollback regression
         working-directory: src-tauri
-        run: cargo +stable test --locked update_network::tests -- --nocapture --test-threads=1
+        run: cargo +stable test --locked update_network::tests -- --nocapture --test-threads=1 --skip windows_native_roots_work_and_certificate_validation_stays_enabled
       - name: Verify public Windows manifest and redirected asset download
         working-directory: src-tauri
         run: cargo +stable test --locked update_network::tests::public_windows_companion_manifest_and_download_verify -- --ignored --exact --nocapture
+      - name: Verify Windows system trust and certificate rejection
+        working-directory: src-tauri
+        run: cargo +stable test --locked update_network::tests::windows_native_roots_work_and_certificate_validation_stays_enabled -- --exact --nocapture
