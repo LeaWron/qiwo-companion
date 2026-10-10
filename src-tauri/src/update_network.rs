@@ -535,7 +535,7 @@ mod tests {
             .block_on(download(&direct(), &server.url, &path, &digest(data)))
             .unwrap();
         assert_eq!(std::fs::read(path).unwrap(), data);
-        let result: serde_json::Value = runtime().block_on(json(&direct(), &server.url)).unwrap();
+        let result: serde_json::Value = runtime.block_on(json(&direct(), &server.url)).unwrap();
         assert!(result.is_object());
         assert_eq!(server.requests.lock().unwrap().len(), 4);
         std::fs::remove_dir_all(directory).unwrap();
