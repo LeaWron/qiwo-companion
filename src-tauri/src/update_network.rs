@@ -711,6 +711,26 @@ mod tests {
             "certificate-store fixture is CI-only"
         );
         use std::process::{Command, Stdio};
+        fn output(command: &mut Command) -> std::process::Output {
+            command.stdout(Stdio::piped()).stderr(Stdio::piped());
+            let mut child = command.spawn().unwrap();
+            let started = std::time::Instant::now();
+            loop {
+                if child.try_wait().unwrap().is_some() {
+                    return child.wait_with_output().unwrap();
+                }
+                if started.elapsed() > Duration::from_secs(15) {
+                    let _ = child.kill();
+                    let result = child.wait_with_output().unwrap();
+                    panic!(
+                        "certificate fixture command timed out: {}",
+                        String::from_utf8_lossy(&result.stderr)
+                    );
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+        }
+        eprintln!("TLS fixture: starting loopback server");
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/update-tls");
         let openssl = std::env::var("QIWO_TEST_OPENSSL").unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -747,6 +767,7 @@ mod tests {
             thread::sleep(Duration::from_millis(50));
         }
         let url = format!("https://localhost:{}/", address.port());
+        eprintln!("TLS fixture: checking untrusted certificate");
         let before = Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(5))
@@ -756,14 +777,15 @@ mod tests {
             .block_on(async { before.get(&url).send().await })
             .unwrap_err();
         assert!(describe(&error).contains("证书"));
-        let output = Command::new(&openssl)
-            .args(["x509", "-in"])
-            .arg(fixture.join("ca.pem"))
-            .args(["-noout", "-fingerprint", "-sha1"])
-            .output()
-            .unwrap();
-        assert!(output.status.success());
-        let thumbprint = String::from_utf8(output.stdout)
+        eprintln!("TLS fixture: calculating temporary root fingerprint");
+        let fingerprint = output(
+            Command::new(&openssl)
+                .args(["x509", "-in"])
+                .arg(fixture.join("ca.pem"))
+                .args(["-noout", "-fingerprint", "-sha1"]),
+        );
+        assert!(fingerprint.status.success());
+        let thumbprint = String::from_utf8(fingerprint.stdout)
             .unwrap()
             .split('=')
             .nth(1)
@@ -771,10 +793,7 @@ mod tests {
             .trim()
             .replace(':', "");
         assert!(
-            !Command::new("certutil")
-                .args(["-user", "-store", "Root", &thumbprint])
-                .output()
-                .unwrap()
+            !output(Command::new("certutil").args(["-user", "-store", "Root", &thumbprint]))
                 .status
                 .success(),
             "test root already exists"
@@ -782,22 +801,27 @@ mod tests {
         struct RemoveRoot(String);
         impl Drop for RemoveRoot {
             fn drop(&mut self) {
-                assert!(Command::new("certutil")
-                    .args(["-user", "-delstore", "Root", &self.0])
-                    .output()
-                    .unwrap()
-                    .status
-                    .success());
+                assert!(output(Command::new("certutil").args([
+                    "-user",
+                    "-f",
+                    "-delstore",
+                    "Root",
+                    &self.0
+                ]))
+                .status
+                .success());
             }
         }
-        assert!(Command::new("certutil")
-            .args(["-user", "-addstore", "Root"])
-            .arg(fixture.join("ca.pem"))
-            .output()
-            .unwrap()
-            .status
-            .success());
+        eprintln!("TLS fixture: importing temporary root");
+        assert!(output(
+            Command::new("certutil")
+                .args(["-user", "-f", "-addstore", "Root"])
+                .arg(fixture.join("ca.pem"))
+        )
+        .status
+        .success());
         let _root = RemoveRoot(thumbprint);
+        eprintln!("TLS fixture: checking system trust");
         let after = Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(5))
@@ -808,6 +832,7 @@ mod tests {
             .unwrap()
             .status()
             .is_success());
+        eprintln!("TLS fixture: checking hostname rejection");
         let mismatch = Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(5))
