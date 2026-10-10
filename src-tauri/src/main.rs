@@ -17,6 +17,7 @@ mod fcitx;
 mod fcitx_update;
 mod native_management;
 mod sync_state;
+mod update_network;
 
 static FRONTEND_FCITX: OnceLock<bool> = OnceLock::new();
 
@@ -1296,22 +1297,18 @@ async fn check_update() -> UpdateInfo {
         #[serde(default)]
         prerelease: bool,
     }
-    let resp = reqwest::Client::new()
-        .get("https://api.github.com/repos/LeaWron/qiwo-releases/releases?per_page=50")
-        .header("User-Agent", "qiwo-companion")
-        .send()
-        .await;
-    let releases: Vec<Release> = match resp {
-        Ok(r) if r.status().is_success() => match r.json().await {
-            Ok(v) => v,
-            Err(e) => {
-                return update_check_failure(bundled_update, format!("解析发布列表失败：{e}"))
-            }
-        },
-        Ok(r) => {
-            return update_check_failure(bundled_update, format!("查询失败：HTTP {}", r.status()))
-        }
-        Err(e) => return update_check_failure(bundled_update, format!("网络错误：{e}")),
+    let client = match update_network::client() {
+        Ok(client) => client,
+        Err(error) => return update_check_failure(bundled_update, error),
+    };
+    let releases: Vec<Release> = match update_network::json(
+        &client,
+        "https://api.github.com/repos/LeaWron/qiwo-releases/releases?per_page=50",
+    )
+    .await
+    {
+        Ok(releases) => releases,
+        Err(error) => return update_check_failure(bundled_update, error),
     };
     let latest_for = |prefix: &str| {
         releases
@@ -1389,6 +1386,61 @@ async fn check_update() -> UpdateInfo {
     }
 }
 
+/// Read-only download probe for the user's Windows network; never replaces a binary.
+#[tauri::command]
+async fn verify_update_download() -> UiSummary {
+    #[cfg(not(target_os = "windows"))]
+    {
+        UiSummary {
+            ok: false,
+            text: "本平台的助手随输入法更新送达".into(),
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let result = async {
+            #[derive(Deserialize)]
+            struct Release {
+                tag_name: String,
+                draft: bool,
+                prerelease: bool,
+            }
+            let client = update_network::client()?;
+            let releases: Vec<Release> = update_network::json(
+                &client,
+                "https://api.github.com/repos/LeaWron/qiwo-releases/releases?per_page=50",
+            )
+            .await?;
+            let version = releases
+                .iter()
+                .filter(|r| !r.draft && !r.prerelease)
+                .filter_map(|r| r.tag_name.strip_prefix("companion-v"))
+                .filter(|v| update_network::valid_version(v))
+                .max_by_key(|v| normalize_version(v))
+                .ok_or("没有可用于验证的正式助手版本")?;
+            let directory = std::env::temp_dir().join(format!(
+                "qiwo-update-probe-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos()
+            ));
+            let downloaded = update_network::companion_download(version, &directory).await;
+            let _ = tokio::fs::remove_dir_all(&directory).await;
+            downloaded?;
+            Ok::<_, String>(format!(
+                "助手 {version} 的更新下载验证通过：清单、大小与 SHA-256 均一致，现有版本未替换"
+            ))
+        }
+        .await;
+        match result {
+            Ok(text) => UiSummary { ok: true, text },
+            Err(text) => UiSummary { ok: false, text },
+        }
+    }
+}
+
 /// 助手自更新（Windows）：下载新版便携 exe，把运行中的自己改名让位后写入
 /// 原路径，再以新版重启。无安装器、不动输入法；写目录无权限时提示提权。
 #[tauri::command]
@@ -1403,50 +1455,24 @@ async fn self_update(version: String) -> UiSummary {
     }
     #[cfg(target_os = "windows")]
     {
-        if version.is_empty() || !version.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        static GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let _gate = match GATE.try_lock() {
+            Ok(gate) => gate,
+            Err(_) => {
+                return UiSummary {
+                    ok: false,
+                    text: "助手更新正在进行".into(),
+                }
+            }
+        };
+        if !update_network::valid_version(&version)
+            || normalize_version(&version) <= normalize_version(env!("CARGO_PKG_VERSION"))
+        {
             return UiSummary {
                 ok: false,
-                text: "版本号不合法".into(),
+                text: "请更新到已发布的更新版本".into(),
             };
         }
-        let url = format!(
-            "https://github.com/LeaWron/qiwo-releases/releases/download/companion-v{version}/qiwo-companion_{version}_portable.exe"
-        );
-        let resp = match reqwest::Client::new()
-            .get(&url)
-            .header("User-Agent", "qiwo-companion")
-            .send()
-            .await
-        {
-            Ok(r) if r.status().is_success() => r,
-            Ok(r) => {
-                return UiSummary {
-                    ok: false,
-                    text: format!("下载失败：HTTP {}（{url}）", r.status()),
-                }
-            }
-            Err(e) => {
-                return UiSummary {
-                    ok: false,
-                    text: format!("网络错误：{e}"),
-                }
-            }
-        };
-        let bytes = match resp.bytes().await {
-            Ok(b) if b.len() > 1024 * 1024 => b,
-            Ok(b) => {
-                return UiSummary {
-                    ok: false,
-                    text: format!("下载内容异常（{} 字节）", b.len()),
-                }
-            }
-            Err(e) => {
-                return UiSummary {
-                    ok: false,
-                    text: format!("下载中断：{e}"),
-                }
-            }
-        };
         let exe = match std::env::current_exe() {
             Ok(p) => p,
             Err(e) => {
@@ -1456,23 +1482,50 @@ async fn self_update(version: String) -> UiSummary {
                 }
             }
         };
-        // 运行中的 exe 可改名不可覆盖；用带 pid 的唯一名避免残骸冲突
-        // （残骸由下次启动的 cleanup_old_self 清理）
+        let Some(directory) = exe.parent() else {
+            return UiSummary {
+                ok: false,
+                text: "定位助手目录失败".into(),
+            };
+        };
+        let staging = directory.join(format!(".qiwo-assistant-update-{}", std::process::id()));
+        let staged = match update_network::companion_download(&version, &staging).await {
+            Ok(staged) => staged,
+            Err(error) => {
+                let _ = std::fs::remove_dir_all(&staging);
+                return UiSummary {
+                    ok: false,
+                    text: error,
+                };
+            }
+        };
+        // Only a completely downloaded and verified inode can replace the running executable.
         let aside = exe.with_file_name(format!("qiwo-companion-{}.self.old", std::process::id()));
-        if let Err(e) = std::fs::rename(&exe, &aside) {
+        if let Err(error) = update_network::replace_verified(&exe, &staged, &aside) {
+            let _ = std::fs::remove_dir_all(&staging);
             return UiSummary {
                 ok: false,
-                text: format!("让位失败（写入目录可能需要管理员权限）：{e}"),
+                text: error,
             };
         }
-        if let Err(e) = std::fs::write(&exe, &bytes) {
-            let _ = std::fs::rename(&aside, &exe);
+        if let Err(error) = std::process::Command::new(&exe).spawn() {
+            let rollback =
+                std::fs::rename(&exe, &staged).and_then(|_| std::fs::rename(&aside, &exe));
+            let _ = std::fs::remove_dir_all(&staging);
             return UiSummary {
                 ok: false,
-                text: format!("写入新版失败已回滚：{e}"),
+                text: format!(
+                    "启动新版失败（{}）；{}",
+                    error.kind(),
+                    if rollback.is_ok() {
+                        "已恢复旧版"
+                    } else {
+                        "旧版保留在 .self.old 文件，请恢复"
+                    }
+                ),
             };
         }
-        let _ = std::process::Command::new(&exe).spawn();
+        let _ = std::fs::remove_dir_all(&staging);
         std::thread::spawn(|| {
             std::thread::sleep(std::time::Duration::from_millis(800));
             std::process::exit(0);
@@ -1603,6 +1656,8 @@ async fn install_ime_update_impl(version: &str) -> Result<String, String> {
     struct Asset {
         name: String,
         browser_download_url: String,
+        size: u64,
+        digest: Option<String>,
     }
     #[derive(Deserialize)]
     struct Release {
@@ -1610,43 +1665,28 @@ async fn install_ime_update_impl(version: &str) -> Result<String, String> {
     }
 
     let tag = format!("win-v{version}");
-    let client = reqwest::Client::new();
-    let rel: Release = client
-        .get(format!(
-            "https://api.github.com/repos/LeaWron/qiwo-releases/releases/tags/{tag}"
-        ))
-        .header("User-Agent", "qiwo-companion")
-        .send()
-        .await
-        .map_err(|e| format!("查询 {tag} 失败：{e}"))?
-        .error_for_status()
-        .map_err(|e| format!("查询 {tag} 失败：{e}"))?
-        .json()
-        .await
-        .map_err(|e| format!("解析 {tag} 失败：{e}"))?;
+    let client = update_network::client()?;
+    let rel: Release = update_network::json(
+        &client,
+        &format!("https://api.github.com/repos/LeaWron/qiwo-releases/releases/tags/{tag}"),
+    )
+    .await?;
+
     let asset = rel
         .assets
         .iter()
         .find(|a| a.name.ends_with("-installer.exe"))
         .ok_or_else(|| format!("{tag} 里没有安装包"))?;
-    let bytes = client
-        .get(&asset.browser_download_url)
-        .header("User-Agent", "qiwo-companion")
-        .send()
-        .await
-        .map_err(|e| format!("下载失败：{e}"))?
-        .error_for_status()
-        .map_err(|e| format!("下载失败：{e}"))?
-        .bytes()
-        .await
-        .map_err(|e| format!("下载中断：{e}"))?;
-    if bytes.len() < 1024 * 1024 {
-        return Err(format!("下载内容异常（{} 字节）", bytes.len()));
-    }
     let work = std::env::temp_dir().join(format!("qiwo-update-{version}"));
     std::fs::create_dir_all(&work).map_err(|e| format!("建临时目录失败：{e}"))?;
     let installer = work.join(&asset.name);
-    std::fs::write(&installer, &bytes).map_err(|e| format!("写入安装包失败：{e}"))?;
+    update_network::download(
+        &client,
+        &asset.browser_download_url,
+        &installer,
+        &update_network::asset_digest(asset.size, asset.digest.as_deref())?,
+    )
+    .await?;
     // 安装器清单要求管理员：CreateProcess 直接 spawn 会报 740（需要提升），
     // 必须经 ShellExecute（cmd start）才会弹 UAC
     std::process::Command::new("cmd")
@@ -1661,12 +1701,12 @@ async fn install_ime_update_impl(version: &str) -> Result<String, String> {
 
 #[cfg(all(unix, not(target_os = "macos")))]
 async fn install_ime_update_impl(version: &str) -> Result<String, String> {
-    use std::io::Write;
-
     #[derive(Deserialize)]
     struct Asset {
         name: String,
         browser_download_url: String,
+        size: u64,
+        digest: Option<String>,
     }
     #[derive(Deserialize)]
     struct Release {
@@ -1674,20 +1714,12 @@ async fn install_ime_update_impl(version: &str) -> Result<String, String> {
     }
 
     let tag = format!("lin-v{version}");
-    let client = reqwest::Client::new();
-    let rel: Release = client
-        .get(format!(
-            "https://api.github.com/repos/LeaWron/qiwo-releases/releases/tags/{tag}"
-        ))
-        .header("User-Agent", "qiwo-companion")
-        .send()
-        .await
-        .map_err(|e| format!("查询 {tag} 失败：{e}"))?
-        .error_for_status()
-        .map_err(|e| format!("查询 {tag} 失败：{e}"))?
-        .json()
-        .await
-        .map_err(|e| format!("解析 {tag} 失败：{e}"))?;
+    let client = update_network::client()?;
+    let rel: Release = update_network::json(
+        &client,
+        &format!("https://api.github.com/repos/LeaWron/qiwo-releases/releases/tags/{tag}"),
+    )
+    .await?;
 
     let asset = rel
         .assets
@@ -1695,26 +1727,17 @@ async fn install_ime_update_impl(version: &str) -> Result<String, String> {
         .find(|a| a.name.ends_with(".tar.gz"))
         .ok_or_else(|| format!("{tag} 里没有 tar.gz 安装包"))?;
 
-    let bytes = client
-        .get(&asset.browser_download_url)
-        .header("User-Agent", "qiwo-companion")
-        .send()
-        .await
-        .map_err(|e| format!("下载失败：{e}"))?
-        .error_for_status()
-        .map_err(|e| format!("下载失败：{e}"))?
-        .bytes()
-        .await
-        .map_err(|e| format!("下载中断：{e}"))?;
-
     let work = std::env::temp_dir().join(format!("qiwo-update-{version}"));
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).map_err(|e| format!("建临时目录失败：{e}"))?;
     let tarball = work.join(&asset.name);
-    {
-        let mut f = std::fs::File::create(&tarball).map_err(|e| format!("写入失败：{e}"))?;
-        f.write_all(&bytes).map_err(|e| format!("写入失败：{e}"))?;
-    }
+    update_network::download(
+        &client,
+        &asset.browser_download_url,
+        &tarball,
+        &update_network::asset_digest(asset.size, asset.digest.as_deref())?,
+    )
+    .await?;
 
     // 用系统 tar 而不是引入 tar+flate2 两个 crate：Linux 上 tar 一定在，
     // 而助手的体积和编译时间是要随每次输入法发布一起分发的。
@@ -1870,6 +1893,7 @@ fn main() {
             fcitx_update_status,
             restart_fcitx_assistant,
             self_update,
+            verify_update_download,
             startup_action,
             open_url
         ])

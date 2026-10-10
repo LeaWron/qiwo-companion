@@ -1,0 +1,38 @@
+name: Windows update network regression
+on:
+  push:
+    paths:
+      - 'src-tauri/**'
+      - '.github/workflows/update-network-ci.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows-network:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Setup Rust
+        run: rustup toolchain install stable --profile minimal
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src-tauri/target
+          key: Windows-companion-network-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: Windows-companion-
+      - name: Locate loopback TLS fixture server
+        shell: pwsh
+        run: |
+          $openssl = "$env:ProgramFiles\Git\usr\bin\openssl.exe"
+          if (!(Test-Path $openssl)) { throw "Git OpenSSL fixture server missing" }
+          "QIWO_TEST_OPENSSL=$openssl" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Windows direct proxy redirect interruption and rollback regression
+        working-directory: src-tauri
+        run: cargo +stable test --locked update_network::tests -- --nocapture --test-threads=1
+      - name: Verify public Windows manifest and redirected asset download
+        working-directory: src-tauri
+        run: cargo +stable test --locked update_network::tests::public_windows_companion_manifest_and_download_verify -- --ignored --exact --nocapture
