@@ -89,7 +89,11 @@ fn retryable(error: &reqwest::Error) -> bool {
     let detail = describe(error).to_ascii_lowercase();
     !detail.contains("certificate")
         && !detail.contains("unknownissuer")
-        && (error.is_timeout() || error.is_connect() || error.is_body() || error.is_decode())
+        && (error.is_timeout()
+            || error.is_connect()
+            || error.is_body()
+            || error.is_decode()
+            || error.is_request())
 }
 
 async fn response(client: &Client, url: &str, metadata: bool) -> Result<Response, reqwest::Error> {
@@ -526,7 +530,8 @@ mod tests {
         });
         let directory = temporary();
         let path = directory.join("candidate.exe");
-        runtime()
+        let runtime = runtime();
+        runtime
             .block_on(download(&direct(), &server.url, &path, &digest(data)))
             .unwrap();
         assert_eq!(std::fs::read(path).unwrap(), data);
@@ -747,7 +752,9 @@ mod tests {
             .timeout(Duration::from_secs(5))
             .build()
             .unwrap();
-        let error = runtime().block_on(before.get(&url).send()).unwrap_err();
+        let error = runtime()
+            .block_on(async { before.get(&url).send().await })
+            .unwrap_err();
         assert!(describe(&error).contains("证书"));
         let output = Command::new(&openssl)
             .args(["x509", "-in"])
@@ -797,7 +804,7 @@ mod tests {
             .build()
             .unwrap();
         assert!(runtime()
-            .block_on(after.get(&url).send())
+            .block_on(async { after.get(&url).send().await })
             .unwrap()
             .status()
             .is_success());
@@ -808,11 +815,12 @@ mod tests {
             .build()
             .unwrap();
         let error = runtime()
-            .block_on(
+            .block_on(async {
                 mismatch
                     .get(format!("https://wrong-name.invalid:{}/", address.port()))
-                    .send(),
-            )
+                    .send()
+                    .await
+            })
             .unwrap_err();
         assert!(describe(&error).contains("证书"));
     }
