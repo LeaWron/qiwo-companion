@@ -313,14 +313,12 @@ async fn download_once(
 }
 
 #[derive(Deserialize)]
-#[cfg(any(target_os = "windows", test))]
 struct ReleaseAsset {
     name: String,
     size: u64,
     digest: Option<String>,
 }
 #[derive(Deserialize)]
-#[cfg(any(target_os = "windows", test))]
 struct Release {
     tag_name: String,
     draft: bool,
@@ -329,7 +327,6 @@ struct Release {
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg(any(target_os = "windows", test))]
 struct Manifest {
     schema: u32,
     version: String,
@@ -337,7 +334,6 @@ struct Manifest {
     assets: std::collections::BTreeMap<String, AssetDigest>,
 }
 
-#[cfg(any(target_os = "windows", test))]
 pub fn valid_version(version: &str) -> bool {
     let parts: Vec<_> = version.split('.').collect();
     parts.len() == 3
@@ -345,10 +341,10 @@ pub fn valid_version(version: &str) -> bool {
             !p.is_empty()
                 && p.bytes().all(|c| c.is_ascii_digit())
                 && (p.len() == 1 || !p.starts_with('0'))
+                && p.parse::<u64>().is_ok()
         })
 }
 
-#[cfg(any(target_os = "windows", test))]
 pub async fn companion_download(version: &str, directory: &Path) -> Result<PathBuf, String> {
     if !valid_version(version) {
         return Err("版本号不合法".into());
@@ -398,16 +394,23 @@ pub async fn companion_download(version: &str, directory: &Path) -> Result<PathB
     {
         return Err("发布清单版本或源码标识无效".into());
     }
-    let name = format!("qiwo-companion_{version}_portable.exe");
+    let suffix = if cfg!(target_os = "windows") {
+        "portable.exe"
+    } else if cfg!(target_os = "macos") {
+        "macos-app.tar.gz"
+    } else {
+        "linux-bin.tar.gz"
+    };
+    let name = format!("qiwo-companion_{version}_{suffix}");
     let expected = manifest
         .assets
         .get(&name)
-        .ok_or("发布清单缺少 Windows 助手附件")?;
+        .ok_or("发布清单缺少本平台助手附件")?;
     let public_asset = release
         .assets
         .iter()
         .find(|a| a.name == name)
-        .ok_or("正式发布缺少 Windows 助手附件")?;
+        .ok_or("正式发布缺少本平台助手附件")?;
     if public_asset.size != expected.size
         || public_asset.digest.as_deref() != Some(&format!("sha256:{}", expected.sha256))
     {
@@ -701,10 +704,10 @@ mod tests {
 
     #[test]
     #[ignore = "explicit live public release download verification"]
-    fn public_windows_companion_manifest_and_download_verify() {
+    fn public_platform_companion_manifest_and_download_verify() {
         let directory = temporary();
         let file = runtime()
-            .block_on(companion_download("0.1.14", &directory))
+            .block_on(companion_download("0.1.17", &directory))
             .unwrap();
         assert!(std::fs::metadata(file).unwrap().len() > 1024 * 1024);
         std::fs::remove_dir_all(directory).unwrap();

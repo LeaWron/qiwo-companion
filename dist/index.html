@@ -463,18 +463,36 @@ async function runUpdateCheck() {
     setStatus(info.text, info.ok);
     const el = $("status");
     if (info.companionVersion) {
-      // Windows：助手是单文件便携 exe，可原地自替换后自动重启
+      // Desktop hosts update the assistant independently of the input method.
       el.appendChild(document.createTextNode("　"));
       const sb = document.createElement("button");
       sb.textContent = "更新助手";
+      sb.disabled = nativeBusy || cleanupBusy || contentBusy;
       sb.onclick = async () => {
+        if (updateBusy || nativeBusy || cleanupBusy || contentBusy) {
+          setStatus("请等待同步、部署或内容任务完成后更新助手。", false);
+          return;
+        }
         sb.disabled = true;
+        updateBusy = true;
+        updateTarget = null;
+        for (const id of ACTIONS) $(id).disabled = true;
+        $("cancel").disabled = true;
         setStatus("正在下载助手 " + info.companionVersion + "…完成后会自动重启。");
+        let accepted = false;
         try {
           const r = await invoke("self_update", { version: info.companionVersion });
+          accepted = r.ok;
           setStatus(r.text, r.ok);
         } catch (e) {
           setStatus(String(e), false);
+        } finally {
+          if (!accepted) {
+            updateBusy = false;
+            for (const id of ACTIONS) $(id).disabled = !ready || (fcitx && ["push", "pull"].includes(id));
+            updateCleanupCount(); updateCleanupApproval();
+            await pollSyncPending();
+          }
         }
       };
       el.appendChild(sb);
@@ -484,7 +502,7 @@ async function runUpdateCheck() {
       el.appendChild(document.createTextNode("　"));
       const b = document.createElement("button");
       updateButton = b;
-      b.textContent = "立即更新";
+      b.textContent = "更新输入法";
       b.disabled = nativeBusy || cleanupBusy;
       b.onclick = async () => {
         if (updateBusy || nativeBusy || cleanupBusy || contentBusy) {
@@ -547,7 +565,7 @@ async function runUpdateCheck() {
 }
 
 async function pollUpdate() {
-  if (!fcitx || !updateBusy) return;
+  if (!fcitx || !updateBusy || !updateTarget) return;
   try {
     const result = await invoke("fcitx_update_status");
     if (result.version === updateTarget && result.startedAt >= updateStartedAt &&

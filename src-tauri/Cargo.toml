@@ -1,6 +1,6 @@
 [package]
 name = "qiwo-companion"
-version = "0.1.16"
+version = "0.1.17"
 edition = "2021"
 description = "Qiwo desktop companion — 齐我输入法桌面伴随应用"
 license = "GPL-3.0-or-later"
@@ -21,6 +21,11 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 
 sha2 = "0.10"
 
+[target.'cfg(unix)'.dependencies]
+flate2 = "1"
+tar = "0.4"
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }
 winreg = "0.52"
@@ -34,7 +39,6 @@ plist = "1"
 secret-service = { version = "4", default-features = false, features = ["rt-async-io-crypto-rust"] }
 # Already used by Tauri/GTK; bounded calls to the explicitly selected Fcitx instance.
 gio = "0.18"
-libc = "0.2"
 
 [profile.release]
 lto = true

@@ -36,6 +36,11 @@ def validate_manifest(manifest, lock):
         if (not re.fullmatch(r'[0-9a-f]{64}', asset.get('sha256', ''))
                 or type(asset.get('size')) is not int or not 0 < asset['size'] <= MAX_SIZE):
             raise RuntimeError('Incomplete shared assistant release: ' + name)
+    if tuple(map(int, lock['version'].split('.'))) >= (0, 1, 17):
+        portable = assets.get(f"qiwo-companion_{lock['version']}_linux-bin.tar.gz", {})
+        if (not re.fullmatch(r'[0-9a-f]{64}', portable.get('sha256', ''))
+                or type(portable.get('size')) is not int or not 0 < portable['size'] <= MAX_SIZE):
+            raise RuntimeError('Incomplete independent Linux assistant release')
     return manifest
 
 

@@ -18,6 +18,9 @@ mod fcitx_update;
 mod native_management;
 mod sync_state;
 mod update_network;
+#[cfg(unix)]
+mod user_update;
+static SELF_UPDATING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 static FRONTEND_FCITX: OnceLock<bool> = OnceLock::new();
 
@@ -1198,6 +1201,17 @@ fn find_qiwo_deployer() -> Option<std::path::PathBuf> {
     deployer.exists().then_some(deployer)
 }
 
+fn user_update_supported() -> bool {
+    #[cfg(unix)]
+    {
+        user_update::supported()
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
 // ---- 更新检查：查 qiwo-releases 里 companion-v* 的最新版 ----
 
 #[derive(Clone, Debug, Serialize, Default)]
@@ -1319,19 +1333,14 @@ async fn check_update() -> UpdateInfo {
     let mut lines = Vec::new();
     let mut update_url: Option<String> = None;
 
-    // 助手自身。三端的助手都是打包进输入法安装包的（win 的 NSIS 装
-    // qiwo-companion.exe、mac 嵌在 Qiwo.app/Contents/Helpers、lin 装到
-    // /usr/libexec/qiwo），没有独立安装器。所以这里只报版本、不给下载链接：
-    // 原先把 update_url 指到 companion-v* 的发布页，用户点进去只能下到一个
-    // 裸二进制，不知道该放哪，是个死胡同。新版助手随下一次输入法更新送达。
+    // Desktop assistants have a separate release and install path from the input method.
     let current_str = env!("CARGO_PKG_VERSION");
     let current = normalize_version(current_str);
     let mut companion_version: Option<String> = None;
     match latest_for("companion-v") {
         Some((ver, ver_str, _)) if ver > current => {
-            // Windows 上助手是输入法目录里的单文件便携 exe，可原地自替换；
-            // 其他平台仍随输入法更新送达
-            if cfg!(target_os = "windows") {
+            // Windows replaces the executable; Unix activates a verified user-owned bundle.
+            if cfg!(target_os = "windows") || cfg!(unix) && user_update_supported() {
                 lines.push(format!("助手：发现新版本 {ver_str}（当前 {current_str}）"));
                 companion_version = Some(ver_str);
             } else {
@@ -1346,6 +1355,7 @@ async fn check_update() -> UpdateInfo {
 
     if let Some(mut info) = bundled_update {
         info.text = format!("{}\n{}", lines.join("\n"), info.text);
+        info.companion_version = companion_version;
         return info;
     }
 
@@ -1432,38 +1442,66 @@ async fn verify_update_download() -> UiSummary {
     }
 }
 
-/// 助手自更新（Windows）：下载新版便携 exe，把运行中的自己改名让位后写入
-/// 原路径，再以新版重启。无安装器、不动输入法；写目录无权限时提示提权。
+/// Independently update the desktop assistant; preserve the input method and user data.
 #[tauri::command]
 async fn self_update(version: String) -> UiSummary {
-    #[cfg(not(target_os = "windows"))]
+    static GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let Ok(_gate) = GATE.try_lock() else {
+        return UiSummary {
+            ok: false,
+            text: "助手更新正在进行".into(),
+        };
+    };
+    let Ok(_task) = sync_gate().try_lock() else {
+        return UiSummary {
+            ok: false,
+            text: "请等待同步或内容任务完成后更新助手".into(),
+        };
+    };
+    if !update_network::valid_version(&version)
+        || normalize_version(&version) <= normalize_version(env!("CARGO_PKG_VERSION"))
     {
-        let _ = version;
+        return UiSummary {
+            ok: false,
+            text: "请更新到已发布的更新版本".into(),
+        };
+    }
+    SELF_UPDATING.store(true, std::sync::atomic::Ordering::Release);
+    struct Finish;
+    impl Drop for Finish {
+        fn drop(&mut self) {
+            SELF_UPDATING.store(false, std::sync::atomic::Ordering::Release);
+        }
+    }
+    let _finish = Finish;
+    #[cfg(unix)]
+    {
+        if !user_update::supported() {
+            return UiSummary {
+                ok: false,
+                text: "本平台尚无独立助手附件".into(),
+            };
+        }
+        match user_update::install(version).await {
+            Ok(text) => {
+                std::thread::spawn(|| {
+                    std::thread::sleep(std::time::Duration::from_millis(800));
+                    std::process::exit(0);
+                });
+                UiSummary { ok: true, text }
+            }
+            Err(text) => UiSummary { ok: false, text },
+        }
+    }
+    #[cfg(not(any(unix, target_os = "windows")))]
+    {
         UiSummary {
             ok: false,
-            text: "当前平台的助手随输入法更新送达".into(),
+            text: "本平台尚不支持独立助手更新".into(),
         }
     }
     #[cfg(target_os = "windows")]
     {
-        static GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-        let _gate = match GATE.try_lock() {
-            Ok(gate) => gate,
-            Err(_) => {
-                return UiSummary {
-                    ok: false,
-                    text: "助手更新正在进行".into(),
-                }
-            }
-        };
-        if !update_network::valid_version(&version)
-            || normalize_version(&version) <= normalize_version(env!("CARGO_PKG_VERSION"))
-        {
-            return UiSummary {
-                ok: false,
-                text: "请更新到已发布的更新版本".into(),
-            };
-        }
         let exe = match std::env::current_exe() {
             Ok(p) => p,
             Err(e) => {
@@ -1833,6 +1871,12 @@ fn register_companion_path() {
 fn register_companion_path() {}
 
 fn main() {
+    if std::env::args().any(|a| a == "--assistant-version") {
+        println!("{}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+    #[cfg(unix)]
+    user_update::delegate();
     let args: Vec<_> = std::env::args().collect();
     match select_frontend(&args) {
         Ok(fcitx) => {
@@ -1846,7 +1890,17 @@ fn main() {
     cleanup_old_self();
     register_companion_path();
     tauri::Builder::default()
+        .setup(|_app| {
+            #[cfg(unix)]
+            user_update::signal_ready().map_err(std::io::Error::other)?;
+            Ok(())
+        })
         .on_window_event(|_window, _event| {
+            if SELF_UPDATING.load(std::sync::atomic::Ordering::Acquire) {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = _event {
+                    api.prevent_close();
+                }
+            }
             #[cfg(all(unix, not(target_os = "macos")))]
             if is_fcitx() && fcitx_update::in_progress() {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = _event {

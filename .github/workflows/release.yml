@@ -28,6 +28,7 @@ jobs:
             bundles: |
               src-tauri/target/release/bundle/deb/*.deb
               src-tauri/target/release/bundle/appimage/*.AppImage
+              src-tauri/target/release/bundle/portable/*.tar.gz
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
@@ -112,6 +113,14 @@ jobs:
       # Tauri 本来就先产出 .app 再由它打包 dmg，直接发 .app 更直接。
       #
       # 用 tar 保留符号链接与可执行位——.app 是目录，zip 会丢这些。
+      - name: Stage portable binary (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          V=$(grep -m1 '^version' src-tauri/Cargo.toml | cut -d'"' -f2)
+          mkdir -p src-tauri/target/release/bundle/portable
+          tar -czf "src-tauri/target/release/bundle/portable/qiwo-companion_${V}_linux-bin.tar.gz" -C src-tauri/target/release qiwo-companion
+
       - name: Stage app bundle (macOS)
         if: runner.os == 'macOS'
         shell: bash
@@ -132,7 +141,7 @@ jobs:
             ls -la "${BUNDLE_DIR}" 2>/dev/null || true
             exit 1
           fi
-          tar -czf "${BUNDLE_DIR}/qiwo-companion_${V}_macos-app.tar.gz"             -C "${BUNDLE_DIR}" "$(basename "${APP}")"
+          COPYFILE_DISABLE=1 tar -czf "${BUNDLE_DIR}/qiwo-companion_${V}_macos-app.tar.gz" -C "${BUNDLE_DIR}" "$(basename "${APP}")"
           echo "staged: $(basename "${APP}") -> qiwo-companion_${V}_macos-app.tar.gz"
 
       - name: Upload build artifacts
@@ -175,7 +184,8 @@ jobs:
                  src-tauri/target/universal-apple-darwin/release/bundle/dmg/qiwo-companion_*.dmg \
                  src-tauri/target/universal-apple-darwin/release/bundle/macos/qiwo-companion_*_macos-app.tar.gz \
                  src-tauri/target/release/bundle/deb/qiwo-companion_*.deb \
-                 src-tauri/target/release/bundle/appimage/qiwo-companion_*.AppImage)
+                 src-tauri/target/release/bundle/appimage/qiwo-companion_*.AppImage \
+                 src-tauri/target/release/bundle/portable/qiwo-companion_*_linux-bin.tar.gz)
           if [[ ${#FILES[@]} -eq 0 ]]; then
             echo "未找到可发布的产物" >&2
             exit 1

@@ -18,8 +18,9 @@ pub fn in_progress() -> bool {
 pub fn installed_context() -> bool {
     static INSTALLED: OnceLock<bool> = OnceLock::new();
     *INSTALLED.get_or_init(|| {
-        std::env::current_exe().ok().as_deref()
+        (std::env::current_exe().ok().as_deref()
             == Some(Path::new("/usr/lib/qiwo-fcitx5/qiwo-companion"))
+            || super::user_update::current_managed())
             && std::fs::symlink_metadata(HELPER)
                 .is_ok_and(|m| m.is_file() && m.uid() == 0 && m.permissions().mode() & 0o022 == 0)
     })

@@ -47,7 +47,7 @@ async function scenario({ ok, restartRequired }) {
   await new Promise(setImmediate);
   assert.match(sub.textContent, /齐我助手 0\.1\.12 · Fcitx5 0\.1\.2/);
   assert.equal(calls.filter(([name]) => name === 'check_update').length, 1, 'installed settings automatically check updates');
-  let button = nodes.get('status').children.find(n => n.textContent === '立即更新');
+  let button = nodes.get('status').children.find(n => n.textContent === '更新输入法');
   assert(button);
   nodes.get('serverUrl').value = 'https://unsaved.invalid';
   await button.onclick();
@@ -55,7 +55,7 @@ async function scenario({ ok, restartRequired }) {
   assert.match(nodes.get('status').textContent, /未保存/);
   nodes.get('serverUrl').value = '';
   await nodes.get('checkUpdate').onclick();
-  button = nodes.get('status').children.find(n => n.textContent === '立即更新');
+  button = nodes.get('status').children.find(n => n.textContent === '更新输入法');
   const install = button.onclick();
   await new Promise(setImmediate);
   assert.equal(nodes.get('sync').disabled, true);

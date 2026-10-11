@@ -61,6 +61,16 @@ class SharedRelease(unittest.TestCase):
             self.assertEqual(target.read_bytes(), b'previous')
             self.assertEqual(list(root.iterdir()), [target])
 
+    def test_new_linux_self_update_release_requires_portable_asset(self):
+        version = '0.1.17'
+        meta = dict(self.meta, tag_name='companion-v'+version,
+                    assets=[dict(name=name, size=42, digest='sha256:'+'b'*64)
+                            for name in release.names(version).values()])
+        with self.assertRaisesRegex(RuntimeError, 'independent Linux'):
+            release.build_manifest(version, 'a'*40, meta)
+        meta['assets'].append(dict(name=f'qiwo-companion_{version}_linux-bin.tar.gz', size=42, digest='sha256:'+'b'*64))
+        release.build_manifest(version, 'a'*40, meta)
+
 
 if __name__ == '__main__':
     unittest.main()
