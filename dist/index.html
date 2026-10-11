@@ -478,11 +478,11 @@ async function runUpdateCheck() {
         updateTarget = null;
         for (const id of ACTIONS) $(id).disabled = true;
         $("cancel").disabled = true;
-        setStatus("正在下载助手 " + info.companionVersion + "…完成后会自动重启。");
+        setStatus("正在下载助手 " + info.companionVersion + (android ? "…请按系统提示确认安装。" : "…完成后会自动重启。"));
         let accepted = false;
         try {
           const r = await invoke("self_update", { version: info.companionVersion });
-          accepted = r.ok;
+          accepted = r.ok && !r.awaitingConfirmation;
           setStatus(r.text, r.ok);
         } catch (e) {
           setStatus(String(e), false);
@@ -526,7 +526,7 @@ async function runUpdateCheck() {
           ? "…校验后会备份词库并请求系统授权。" : "…下载完成后会弹出安装/授权提示。"));
         try {
           const r = await invoke("install_ime_update", { version: info.imeVersion });
-          accepted = r.ok;
+          accepted = r.ok && !r.awaitingConfirmation;
           setStatus(r.text, r.ok);
           if (fcitx) {
             const state = await invoke("fcitx_update_status");

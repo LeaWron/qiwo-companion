@@ -1,6 +1,28 @@
 {
   "api": 1,
   "platform": "android",
-  "androidOnly": ["apply_android_settings"],
-  "commands": ["startup_action", "frontend_info", "load_config", "save_config", "probe", "sync_pending_state", "run_sync", "merge_pending_sync", "redeploy", "cancel_native_sync", "inspect_sync_content", "preview_sync_cleanup", "execute_sync_cleanup", "cancel_sync_cleanup", "apply_android_settings", "check_update", "install_ime_update", "open_url"]
+  "androidOnly": [
+    "apply_android_settings"
+  ],
+  "commands": [
+    "startup_action",
+    "frontend_info",
+    "load_config",
+    "save_config",
+    "probe",
+    "sync_pending_state",
+    "run_sync",
+    "merge_pending_sync",
+    "redeploy",
+    "cancel_native_sync",
+    "inspect_sync_content",
+    "preview_sync_cleanup",
+    "execute_sync_cleanup",
+    "cancel_sync_cleanup",
+    "apply_android_settings",
+    "check_update",
+    "install_ime_update",
+    "open_url",
+    "self_update"
+  ]
 }
