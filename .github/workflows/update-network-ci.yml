@@ -18,6 +18,7 @@ jobs:
       - name: Setup Rust
         run: rustup toolchain install stable --profile minimal
       - uses: actions/cache@v4
+        id: network-cache
         with:
           path: |
             ~/.cargo/registry
@@ -38,7 +39,7 @@ jobs:
         working-directory: src-tauri
         run: cargo +stable test --locked update_network::tests::public_windows_companion_manifest_and_download_verify -- --ignored --exact --nocapture
       - uses: actions/cache/save@v4
-        if: always()
+        if: always() && steps.network-cache.outputs.cache-hit != 'true'
         with:
           path: |
             ~/.cargo/registry

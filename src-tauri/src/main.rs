@@ -1301,12 +1301,7 @@ async fn check_update() -> UpdateInfo {
         Ok(client) => client,
         Err(error) => return update_check_failure(bundled_update, error),
     };
-    let releases: Vec<Release> = match update_network::json(
-        &client,
-        "https://api.github.com/repos/LeaWron/qiwo-releases/releases?per_page=50",
-    )
-    .await
-    {
+    let releases: Vec<Release> = match update_network::releases(&client).await {
         Ok(releases) => releases,
         Err(error) => return update_check_failure(bundled_update, error),
     };
@@ -1406,11 +1401,7 @@ async fn verify_update_download() -> UiSummary {
                 prerelease: bool,
             }
             let client = update_network::client()?;
-            let releases: Vec<Release> = update_network::json(
-                &client,
-                "https://api.github.com/repos/LeaWron/qiwo-releases/releases?per_page=50",
-            )
-            .await?;
+            let releases: Vec<Release> = update_network::releases(&client).await?;
             let version = releases
                 .iter()
                 .filter(|r| !r.draft && !r.prerelease)
@@ -1666,11 +1657,7 @@ async fn install_ime_update_impl(version: &str) -> Result<String, String> {
 
     let tag = format!("win-v{version}");
     let client = update_network::client()?;
-    let rel: Release = update_network::json(
-        &client,
-        &format!("https://api.github.com/repos/LeaWron/qiwo-releases/releases/tags/{tag}"),
-    )
-    .await?;
+    let rel: Release = update_network::release(&client, &tag).await?;
 
     let asset = rel
         .assets
@@ -1715,11 +1702,7 @@ async fn install_ime_update_impl(version: &str) -> Result<String, String> {
 
     let tag = format!("lin-v{version}");
     let client = update_network::client()?;
-    let rel: Release = update_network::json(
-        &client,
-        &format!("https://api.github.com/repos/LeaWron/qiwo-releases/releases/tags/{tag}"),
-    )
-    .await?;
+    let rel: Release = update_network::release(&client, &tag).await?;
 
     let asset = rel
         .assets

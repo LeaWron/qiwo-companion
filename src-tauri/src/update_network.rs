@@ -6,7 +6,6 @@ use std::path::PathBuf;
 use std::{error::Error, path::Path, time::Duration};
 use tokio::io::AsyncWriteExt;
 
-#[cfg(any(target_os = "windows", test))]
 const REPOSITORY: &str = "LeaWron/qiwo-releases";
 const METADATA_LIMIT: usize = 1024 * 1024;
 const ASSET_LIMIT: u64 = 256 * 1024 * 1024;
@@ -134,6 +133,65 @@ pub async fn json<T: DeserializeOwned>(client: &Client, url: &str) -> Result<T, 
         }
     }
     unreachable!()
+}
+
+// Public first-party index avoids the shared unauthenticated REST API quota.
+const RELEASE_INDEX: &str =
+    "https://raw.githubusercontent.com/LeaWron/qiwo-releases/main/updates/releases.json";
+#[derive(Deserialize)]
+struct ReleaseIndex {
+    schema: u32,
+    releases: Vec<serde_json::Value>,
+}
+async fn release_values(client: &Client) -> Result<Vec<serde_json::Value>, String> {
+    type Cache = Option<(std::time::Instant, Vec<serde_json::Value>)>;
+    static CACHE: tokio::sync::Mutex<Cache> = tokio::sync::Mutex::const_new(None);
+    let mut cache = CACHE.lock().await;
+    if let Some((time, values)) = cache.as_ref() {
+        if time.elapsed() < Duration::from_secs(300) {
+            return Ok(values.clone());
+        }
+    }
+    let values = load_release_values(
+        client,
+        RELEASE_INDEX,
+        &format!("https://api.github.com/repos/{REPOSITORY}/releases?per_page=100"),
+    )
+    .await?;
+    *cache = Some((std::time::Instant::now(), values.clone()));
+    Ok(values)
+}
+async fn load_release_values(
+    client: &Client,
+    index_url: &str,
+    api_url: &str,
+) -> Result<Vec<serde_json::Value>, String> {
+    match json::<ReleaseIndex>(client, index_url).await {
+        Ok(index) if index.schema == 1 => Ok(index.releases),
+        Ok(_) => Err("发布索引版本不受支持".into()),
+        Err(index_error) => json(client, api_url).await.map_err(|api_error| {
+            format!("发布索引读取失败：{index_error}；备用查询失败：{api_error}")
+        }),
+    }
+}
+pub async fn releases<T: DeserializeOwned>(client: &Client) -> Result<Vec<T>, String> {
+    serde_json::from_value(serde_json::Value::Array(release_values(client).await?))
+        .map_err(|_| "发布列表格式无效".into())
+}
+pub async fn release<T: DeserializeOwned>(client: &Client, tag: &str) -> Result<T, String> {
+    if let Some(value) = release_values(client)
+        .await?
+        .into_iter()
+        .find(|value| value["tag_name"].as_str() == Some(tag))
+    {
+        return serde_json::from_value(value).map_err(|_| "发布附件元数据格式无效".into());
+    }
+    // A newly published tag can precede the index workflow by a few seconds.
+    json(
+        client,
+        &format!("https://api.github.com/repos/{REPOSITORY}/releases/tags/{tag}"),
+    )
+    .await
 }
 
 #[derive(Clone, Deserialize)]
@@ -297,11 +355,7 @@ pub async fn companion_download(version: &str, directory: &Path) -> Result<PathB
     }
     let client = client()?;
     let tag = format!("companion-v{version}");
-    let release: Release = json(
-        &client,
-        &format!("https://api.github.com/repos/{REPOSITORY}/releases/tags/{tag}"),
-    )
-    .await?;
+    let release: Release = release(&client, &tag).await?;
     if release.draft || release.prerelease || release.tag_name != tag {
         return Err("助手版本尚未正式发布".into());
     }
@@ -517,6 +571,44 @@ mod tests {
         ));
         std::fs::create_dir_all(&path).unwrap();
         path
+    }
+
+    #[test]
+    fn public_index_works_without_requesting_rate_limited_api() {
+        let server = Server::new(1, |_, request| {
+            assert!(request.starts_with("GET /index "));
+            ok(br#"{"schema":1,"releases":[{"tag_name":"companion-v0.1.14","assets":[]}]}"#)
+        });
+        let values = runtime()
+            .block_on(load_release_values(
+                &direct(),
+                &format!("{}/index", server.url),
+                &format!("{}/rate-limited-api", server.url),
+            ))
+            .unwrap();
+        assert_eq!(values[0]["tag_name"], "companion-v0.1.14");
+        assert_eq!(server.requests.lock().unwrap().len(), 1);
+    }
+    #[test]
+    fn unavailable_index_uses_compatible_api_fallback() {
+        let server = Server::new(2, |index, request| {
+            if index == 0 {
+                assert!(request.starts_with("GET /index "));
+                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+            } else {
+                assert!(request.starts_with("GET /api "));
+                ok(br#"[{"tag_name":"win-v0.2.17"}]"#)
+            }
+        });
+        let values = runtime()
+            .block_on(load_release_values(
+                &direct(),
+                &format!("{}/index", server.url),
+                &format!("{}/api", server.url),
+            ))
+            .unwrap();
+        assert_eq!(values[0]["tag_name"], "win-v0.2.17");
+        assert_eq!(server.requests.lock().unwrap().len(), 2);
     }
 
     #[test]
