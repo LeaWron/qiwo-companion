@@ -1,10 +1,10 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const html=fs.readFileSync(require('node:path').join(__dirname,'../dist/index.html'),'utf8');
 const script=html.match(/<script>([\s\S]*?)<\/script>/)[1];
-function element(tagName){return {tagName,value:'',textContent:'',children:[],hidden:false,disabled:false,checked:false,setAttribute(k,v){this[k]=v;},appendChild(n){this.children.push(n);},replaceChildren(...n){this.children=n;}};}
+function element(tagName){return {tagName,value:'',textContent:'',children:[],hidden:false,disabled:false,checked:false,scrolls:0,scrollIntoView(){this.scrolls++;},setAttribute(k,v){this[k]=v;},appendChild(n){this.children.push(n);},replaceChildren(...n){this.children=n;}};}
 async function scenario(frontend,supported=true){
  const nodes=new Map([...html.matchAll(/id="([^"]+)"/g)].map(m=>[m[1],element()]));const node=id=>nodes.get(id),calls=[];
- let error,hold,holdExecution,releaseExecution;const path='sync/old/words.userdb.txt';
+ let error,hold,holdExecution,releaseExecution,cancelled;const path='sync/old/words.userdb.txt';
  const inventory={currentDeviceId:'current',remoteStatus:'ok',manifestStatus:'ok',localComplete:true,remoteComplete:true,warnings:[],devices:[{id:'current',isCurrent:true,fileCount:1},{id:'old',isCurrent:false,fileCount:1},{id:'empty',isCurrent:false,fileCount:0}],files:[{path,deviceId:'old',category:'snapshot',issues:[],remote:{size:7}}]};
  const invoke=async(name,args)=>{
   calls.push([name,args]);
@@ -21,6 +21,8 @@ async function scenario(frontend,supported=true){
   if(name==='execute_sync_cleanup'){
     if(holdExecution)return new Promise((resolve,reject)=>{releaseExecution=()=>reject(Error('任务已取消，请重新扫描'));});
     if(error)throw Error(error);
+    if(cancelled)return {complete:false,remoteDeleted:[],localRemoved:[],backupPath:'',message:'清理已取消，尚未开始写入'};
+    inventory.files=[];
     return {complete:true,remoteDeleted:[path],localRemoved:[],remoteDirectoriesDeleted:['sync/old'],localDirectoriesRemoved:[],directoriesKept:['本机 sync/old/'],backupPath:'/fixture/backups/a'};
   }
  };
@@ -39,11 +41,15 @@ async function scenario(frontend,supported=true){
  node('cleanupApproved').checked=true;node('cleanupApproved').onchange();assert.equal(node('executeCleanup').disabled,true,'other writers must be paused explicitly');
  node('cleanupPaused').checked=true;node('cleanupPaused').onchange();assert.equal(node('executeCleanup').disabled,false);
  await node('executeCleanup').onclick();assert.match(node('cleanupOutcome').textContent,/清理完成/);assert.equal(node('executeCleanup').disabled,true);
+ assert.equal(calls.filter(([n])=>n==='inspect_sync_content').length,2,'successful cleanup re-scans actual contents');
+ assert.equal(node('contentFiles').children.length,0,'deleted files disappear from the rendered inventory');
+ assert.equal(node('cleanupOutcome').scrolls,2,'progress and final outcome are brought into view');
  assert.match(node('cleanupOutcome').textContent,/移除空目录：云端 1/);assert.match(node('cleanupOutcome').textContent,/仍有内容，已保留/);
  const execution=calls.find(([n])=>n==='execute_sync_cleanup')[1];assert.deepEqual(Object.keys(execution).sort(),['id','otherSyncPaused']);assert.equal(execution.otherSyncPaused,true);
  await node('executeCleanup').onclick();assert.equal(calls.filter(([n])=>n==='execute_sync_cleanup').length,1,'old plan cannot be replayed');
  await node('contentDevices').children[1].children.find(n=>n.tagName==='button').onclick();error='文件已变化，备份已保留';node('cleanupPaused').checked=node('cleanupApproved').checked=true;
  await node('executeCleanup').onclick();assert.match(node('cleanupOutcome').textContent,/重新扫描/);assert.equal(node('executeCleanup').disabled,true);
+ assert.equal(calls.filter(([n])=>n==='inspect_sync_content').length,3,'partial failure also re-scans');
  await node('contentDevices').children[2].children.find(n=>n.tagName==='button').onclick();assert.match(node('cleanupDetails').textContent,/0 个文件、1 个候选空目录/);assert.match(node('cleanupPaths').children[0].textContent,/sync\/empty\//);
  hold=true;const preview=node('contentDevices').children[1].children.find(n=>n.tagName==='button').onclick();await new Promise(setImmediate);vm.runInContext('invalidateContent()',context);hold();await preview;
  assert.equal(node('cleanupPreview').hidden,true,'settings change discards stale preview');assert.equal(node('executeCleanup').disabled,true);
@@ -58,9 +64,15 @@ async function scenario(frontend,supported=true){
  assert.match(node('cleanupOutcome').textContent,/已请求取消/);
  releaseExecution();await pending;
  assert.match(node('cleanupOutcome').textContent,/任务已取消/);assert.equal(node('cancelCleanup').disabled,true);
+ holdExecution=false;cancelled=true;
+ await node('contentDevices').children[1].children.find(n=>n.tagName==='button').onclick();
+ node('cleanupPaused').checked=node('cleanupApproved').checked=true;
+ await node('executeCleanup').onclick();
+ assert.match(node('cleanupOutcome').textContent,/清理已取消/);
+ assert.doesNotMatch(node('cleanupOutcome').textContent,/清理完成|本机备份：/,'an unstarted cancellation cannot claim success or backup');
 
 }
 (async()=>{
- for(const frontend of ['fcitx5-rime','weasel','squirrel','ibus-rime']) { await scenario(frontend); await scenario(frontend,false); }
- console.log('PASS: same cleanup workflow on Fcitx5, Windows, macOS and IBus; scope confirmations, ID-only execution and stale-plan protection');
+ for(const frontend of ['fcitx5-rime','weasel','squirrel','ibus-rime','qiwo-android']) { await scenario(frontend); await scenario(frontend,false); }
+ console.log('PASS: shared cleanup on Android and desktop; fresh inventory after success/failure/cancellation, visible outcomes, confirmations and stale-plan protection');
 })().catch(e=>{console.error(e);process.exitCode=1;});

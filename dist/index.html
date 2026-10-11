@@ -695,7 +695,7 @@ function renderContent(inventory) {
   $("contentDeviceFilter").value = previous === "shared" || inventory.devices.some(d => "id:" + d.id === previous) ? previous : "";
   renderContentFiles();
 }
-$("inspectContent").onclick = async () => {
+async function inspectContent({ scroll = true } = {}) {
   if (!ready || contentBusy || cleanupBusy || !savedConfig) return;
   contentBusy = true;
   clearCleanup();
@@ -703,7 +703,7 @@ $("inspectContent").onclick = async () => {
   $("inspectContent").disabled = true;
   $("inspectContent").textContent = "扫描中…";
   $("contentPanel").hidden = false;
-  $("contentPanel").scrollIntoView?.({ behavior: "smooth", block: "start" });
+  if (scroll) $("contentPanel").scrollIntoView?.({ behavior: "smooth", block: "start" });
   $("contentResults").hidden = true;
   $("contentSummary").textContent = $("contentWarnings").textContent = "";
   $("contentStatus").textContent = "正在读取云端目录与本机文件信息…";
@@ -725,7 +725,8 @@ $("inspectContent").onclick = async () => {
     $("inspectContent").textContent = "刷新同步内容";
     updateCleanupCount();
   }
-};
+}
+$("inspectContent").onclick = () => inspectContent();
 for (const id of ["contentSearch", "contentDeviceFilter", "contentIssueFilter"]) {
   $(id).oninput = () => { contentLimit = 100; renderContentFiles(); };
 }
@@ -789,12 +790,13 @@ $("executeCleanup").onclick = async () => {
   $("cancelCleanup").disabled = false;
   for (const action of ACTIONS) $(action).disabled = true;
   $("cleanupOutcome").textContent = "正在备份到本机并删除所选残留，请保持其他设备暂停同步…";
+  $("cleanupOutcome").scrollIntoView?.({ behavior: "smooth", block: "start" });
   try {
     const result = await invoke("execute_sync_cleanup", { id, otherSyncPaused: true });
     if (revision !== cleanupRevision) return;
-    $("cleanupOutcome").textContent = "清理完成：云端 " + result.remoteDeleted.length + " 个文件，本机缓存 " + result.localRemoved.length +
+    $("cleanupOutcome").textContent = (result.complete ? "清理完成：" : "清理未完成：" + (result.message || "请重新扫描确认剩余内容") + "\n") + "云端 " + result.remoteDeleted.length + " 个文件，本机缓存 " + result.localRemoved.length +
       " 个文件；移除空目录：云端 " + (result.remoteDirectoriesDeleted || []).length + " 个、本机 " + (result.localDirectoriesRemoved || []).length +
-      " 个。\n本机备份：" + result.backupPath + "\n备份仅保存在本机，不参与同步，也不会自动删除。\n本地学习词库未清空；旧设备再次同步时，文件可能重新出现。" +
+      " 个。" + (result.backupPath ? "\n本机备份：" + result.backupPath + "\n备份仅保存在本机，不参与同步，也不会自动删除。" : "") + "\n本地学习词库未清空；旧设备再次同步时，文件可能重新出现。" +
       ((result.directoriesKept || []).length ? "\n以下目录仍有内容，已保留：\n" + result.directoriesKept.join("\n") : "");
     $("cleanupPreview").hidden = true;
   } catch (error) {
@@ -807,6 +809,10 @@ $("executeCleanup").onclick = async () => {
     $("cleanupPaused").checked = $("cleanupApproved").checked = false;
     updateCleanupCount(); updateCleanupApproval();
     await pollSyncPending();
+    // Re-read both sides after success, partial failure or cancellation. Do not
+    // keep showing the pre-cleanup inventory or infer deletion from a preview.
+    await inspectContent({ scroll: false });
+    $("cleanupOutcome").scrollIntoView?.({ behavior: "smooth", block: "start" });
   }
 };
 
