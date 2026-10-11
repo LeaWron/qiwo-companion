@@ -60,6 +60,15 @@ jobs:
       # --locked：Cargo.lock 已提交（应用类项目本就该提交，否则依赖升级会在
       # 没改代码时把构建弄红、且发布产物不可复现）。改了 Cargo.toml 却没更新
       # lock 时在这里直接失败，而不是让 CI 悄悄解析出一套和本机不一样的依赖。
+      - name: Shared Android assistant core
+        run: |
+          cargo +stable test --locked --manifest-path mobile-core/Cargo.toml
+          cargo +stable clippy --locked --manifest-path mobile-core/Cargo.toml --all-targets -- -D warnings
+          cargo +stable build --locked --manifest-path mobile-core/Cargo.toml
+          mkdir -p /tmp/qiwo-jni-test
+          javac -encoding UTF-8 -d /tmp/qiwo-jni-test mobile-core/tests/java/org/fcitx/fcitx5/android/qiwo/assistant/SharedCore.java
+          java -cp /tmp/qiwo-jni-test org.fcitx.fcitx5.android.qiwo.assistant.SharedCore "$PWD/mobile-core/target/debug/libqiwo_assistant_core.so"
+          node tests/mobile-transport.cjs
       - name: cargo check
         working-directory: src-tauri
         run: cargo check --locked --all-targets

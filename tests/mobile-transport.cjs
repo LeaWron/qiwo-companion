@@ -1,0 +1,20 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+(async()=>{
+ const requests=[];
+ const context=vm.createContext({window:{QiwoAndroid:{postMessage:s=>requests.push(JSON.parse(s))}},Map,Promise,JSON});
+ vm.runInContext(fs.readFileSync('dist/mobile-host.js','utf8'),context);
+ const api=context.window.__QIWO_ASSISTANT__;
+ const first=api.invoke('probe',{password:'not logged'}),second=api.invoke('load_config');
+ assert.notEqual(requests[0].id,requests[1].id);
+ api.complete({id:requests[1].id,ok:true,value:{deviceId:'phone'}});
+ assert.equal((await second).deviceId,'phone');
+ api.complete({id:requests[0].id,ok:false,error:'fixture failure'});
+ await assert.rejects(first,e=>e==='fixture failure');
+ api.complete({id:requests[0].id,ok:true,value:'duplicate ignored'});
+ const outstanding=[];
+ for(let i=0;i<32;i++) outstanding.push(api.invoke('sync_pending_state'));
+ await assert.rejects(api.invoke('overflow'),e=>String(e).includes('请求过多'));
+ for(const request of requests.slice(2)) api.complete({id:request.id,ok:true,value:null});
+ await Promise.all(outstanding);
+ console.log('PASS: mobile asynchronous replies, independent requests, structured failure and bounded queue');
+})().catch(e=>{console.error(e);process.exitCode=1;});

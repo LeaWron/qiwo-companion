@@ -3,3 +3,5 @@ src-tauri/gen/
 
 # Shared release contract tests
 __pycache__/
+
+mobile-core/target/

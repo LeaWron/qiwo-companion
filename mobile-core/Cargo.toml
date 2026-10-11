@@ -1,0 +1,20 @@
+[package]
+name = "qiwo-assistant-core"
+version = "0.1.16"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Shared Qiwo assistant command adapter for Android hosts"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+qiwo-sync = { path = "../qiwo-sync-core/qiwo-sync" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+jni = "0.21"
+tokio = { version = "1", features = ["rt", "time", "net"] }
+
+[profile.release]
+lto = true
+strip = true

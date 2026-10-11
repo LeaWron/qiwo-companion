@@ -2,6 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>齐我输入法助手</title>
 <style>
   [hidden] { display: none !important; }
@@ -65,9 +66,16 @@
   #cleanupPaths { max-height: 220px; overflow: auto; font-size: 12px; overflow-wrap: anywhere; }
   #contentCount { font-size: 12px; margin: 10px 0; }
 
+  @media (max-width: 420px) {
+    body { padding: 16px; }
+    .row { flex-wrap: wrap; gap: 8px; }
+    .row button { min-width: 120px; min-height: 44px; }
+    input, select, button { font-size: 16px; }
+  }
 </style>
 </head>
 <body>
+<script src="mobile-host.js"></script>
   <h1>WebDAV 同步</h1>
   <div class="sub">配置与各端输入法共用；可从输入法托盘菜单「齐我助手」打开</div>
   <details id="locations" hidden><summary>查看数据和配置位置</summary><div id="locationPaths"></div></details>
@@ -101,6 +109,8 @@
     <button id="checkUpdate" class="secondary">检查更新</button>
     <button id="verifyDownload" class="secondary" hidden title="下载正式助手附件并校验，不安装或替换">测试更新下载</button>
   </div>
+  <div class="row" id="androidSettingsRow" hidden><button id="applyAndroidSettings" class="secondary">应用 Android 设置</button></div>
+  <div class="hint" id="androidSettingsHint" hidden>仅应用手机专属主题、布局等设置；这与 Rime 配置部署分开处理，完成后重启应用。</div>
   <div class="hint" id="taskStatus" aria-live="polite" hidden></div>
   <button id="cancel" class="secondary" hidden disabled>取消当前任务</button>
   <section id="pendingPanel" aria-labelledby="pendingHeading">
@@ -162,7 +172,7 @@ window.onerror = (msg) => {
   const el = document.getElementById("status");
   if (el) { el.textContent = "界面脚本错误：" + msg; el.className = "err"; }
 };
-const invoke = window.__TAURI__.core.invoke;
+const invoke = window.__QIWO_ASSISTANT__ ? window.__QIWO_ASSISTANT__.invoke : window.__TAURI__.core.invoke;
 const $ = (id) => document.getElementById(id);
 const FIELDS = ["serverUrl", "remotePath", "username", "password", "deviceId", "autoSyncMinutes"];
 
@@ -200,6 +210,7 @@ async function showTaskReply(summary) {
 }
 
 let fcitx = false;
+let android = false;
 let cleanupSupported = false;
 let syncApplySupported = false;
 let activeNativeId = null;
@@ -217,7 +228,7 @@ let updateStartedAt = 0;
 let updateTarget = '';
 let updateButton = null;
 let nativeBusy = false;
-const ACTIONS = ["save", "probe", "sync", "push", "pull", "redeploy", "checkUpdate", "verifyDownload", "inspectContent", "mergePending", "deployPending"];
+const ACTIONS = ["save", "probe", "sync", "push", "pull", "redeploy", "checkUpdate", "verifyDownload", "inspectContent", "mergePending", "deployPending", "applyAndroidSettings"];
 for (const id of ACTIONS) $(id).disabled = true;
 const stages = { idle: "尚未开始", management: "正在执行同步内容管理", "preparing-import": "正在核对导入范围", checking: "检查配置", exporting: "导出词典",
   network: "与 WebDAV 同步中，可以继续输入", "waiting-for-idle": "请完成当前组词，随后合并词典",
@@ -228,7 +239,7 @@ const errors = { "invalid-settings": "请检查账号配置和文件权限", "ne
   "unsupported-sync-directory": "暂不支持自定义同步目录", "network-timeout": "网络同步超时" };
 const nativePhases = {
   "waiting-export": "等待输入空闲后导出本机词库（至少 5 秒无输入）", exporting: "正在导出本机词库",
-  network: "后台进行 WebDAV 同步，可以正常输入", "waiting-merge": "等待输入空闲后合并词库（至少 5 秒无输入）",
+  network: "后台进行 WebDAV 同步，可以正常输入", management: "正在清理同步残留，已开始的文件写入会安全结束", "waiting-merge": "等待输入空闲后合并词库（至少 5 秒无输入）",
   merging: "正在合并词库，等待原生写入安全结束", "waiting-deploy": "等待输入空闲后部署", deploying: "正在部署配置与词典",
   succeeded: "任务处理完成", failed: "任务未全部完成，请查看各阶段结果", cancelled: "任务已取消，已下载内容及待处理记录已保留", interrupted: "任务因输入法退出而中断，已下载内容及待处理记录已保留"
 };
@@ -255,7 +266,7 @@ async function pollSyncPending() {
         if (!busy) taskOwnsStatus = false;
       }
       for (const id of ACTIONS) $(id).disabled = busy || cleanupBusy || contentBusy;
-      $("cancel").disabled = !busy || (task.kind === "deploy" && task.phase === "deploying");
+      $("cancel").disabled = !busy || ((task.kind === "deploy" && task.phase === "deploying") || task.kind === "cleanup");
       if (updateButton) updateButton.disabled = busy || cleanupBusy;
     }
     const fileOutcomes = { succeeded: "最近文件同步：已完成", failed: "最近文件同步：未全部完成，已应用内容已保留",
@@ -292,6 +303,13 @@ async function pollSyncPending() {
 }
 $("viewPending").onclick = () => { $("pendingFiles").hidden = !$("pendingFiles").hidden; };
 $("deployPending").onclick = () => $("redeploy").onclick();
+$("applyAndroidSettings").onclick = async () => {
+  if (!window.confirm("将手动应用云端 Android 专属设置并重启应用，继续吗？")) return;
+  setStatus("等待输入空闲后应用 Android 设置…");
+  try { const result = await invoke("apply_android_settings"); setStatus(result.text, result.ok); }
+  catch (error) { setStatus(String(error), false); }
+};
+
 $("mergePending").onclick = async () => {
   setTaskStatus("等待输入空闲后继续合并词库…");
   try { await showTaskReply(await invoke("merge_pending_sync")); await pollSyncPending(); }
@@ -327,12 +345,23 @@ async function pollTask() {
 async function init() {
   const info = await invoke("frontend_info");
   fcitx = info.frontend === "fcitx5-rime";
+  android = info.frontend === "qiwo-android";
   $("verifyDownload").hidden = info.frontend !== "weasel";
   cleanupSupported = !!info.cleanupSupported;
   syncApplySupported = !!info.syncApplySupported;
   cleanupReason = info.cleanupReason || "请更新并启动齐我输入法本体，以启用清理";
   systemInstalled = !!info.systemInstall;
 
+  if (info.frontend === "qiwo-android") {
+    document.querySelector("h1").textContent = "齐我助手";
+    $("locations").hidden = false;
+    $("locationPaths").textContent = "数据目录：" + info.userDir + "；设置保存在应用内部存储中";
+    $("autoSyncMinutes").step = "1";
+    $("autoHint").textContent = "0 表示关闭定时同步；开启时至少 15 分钟。由 Android 后台调度，关闭助手仍有效，实际执行时间可能延后；正在输入或维护时等待。";
+    $("taskStatus").hidden = $("cancel").hidden = false;
+    $("redeploy").textContent = "部署 Rime";
+    $("androidSettingsRow").hidden = $("androidSettingsHint").hidden = false;
+  }
   const assistantVersion = info.companionVersion || "未知";
   document.querySelector(".sub").textContent = fcitx
     ? "齐我助手 " + assistantVersion + " · Fcitx5 " + (info.packageVersion || info.version)
@@ -406,7 +435,7 @@ $("save").onclick = async () => {
 $("redeploy").onclick = async () => {
   setTaskStatus("等待输入空闲后手动部署…");
   try {
-    const summary = await invoke("redeploy");
+    const summary = await invoke("redeploy", android ? { force: true } : undefined);
     await showTaskReply(summary);
   } catch (e) {
     setStatus(String(e), false);
