@@ -121,7 +121,11 @@ jobs:
           handler = re.search(r'generate_handler!\[(.*?)\]', rs, re.S).group(1)
           registered = {x.strip().split("::")[-1] for x in handler.split(',') if x.strip()}
           used = set(re.findall(r'invoke\("([a-z_]+)"', html))
-          missing = sorted(used - registered)
+          import json
+          mobile = json.load(open('mobile-core/commands.json', encoding='utf-8'))
+          android_only = set(mobile['androidOnly'])
+          assert android_only <= set(mobile['commands'])
+          missing = sorted(used - registered - android_only)
           if missing:
               print('前端调用了未注册的命令：%s' % missing, file=sys.stderr)
               sys.exit(1)

@@ -54,9 +54,12 @@ async fn dispatch(command: &str, input: Input) -> Result<Value, String> {
                 .map_err(error)?,
         )
         .map_err(error),
-        "sync_pending_state" => {
-            serde_json::to_value(qiwo_sync::changes::state(root).map_err(error)?).map_err(error)
-        }
+        "sync_pending_state" => serde_json::to_value(if root.is_dir() {
+            qiwo_sync::changes::state(root).map_err(error)?
+        } else {
+            qiwo_sync::changes::PendingState::default()
+        })
+        .map_err(error),
         "inspect_sync_content" => serde_json::to_value(
             qiwo_sync::inventory::inspect(
                 root,
