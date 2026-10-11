@@ -5,7 +5,7 @@ class Node {
  set textContent(t){this.text=t;this.children=[];}get textContent(){return this.text||'';}
  appendChild(n){this.children.push(n);}replaceChildren(){this.children=[];}
 }
-async function scenario(frontend,success){
+async function scenario(frontend,success,confirmation=false){
  const nodes=new Map([...html.matchAll(/id="([^"]+)"/g)].map(m=>[m[1],new Node()]));const calls=[];
  let finish;
  const invoke=async(name,args)=>{
@@ -30,7 +30,7 @@ async function scenario(frontend,success){
  const pending=button.onclick();await new Promise(setImmediate);
  assert(nodes.get('sync').disabled);await vm.runInContext('pollUpdate()',ctx);
  assert(!calls.some(([name])=>['install_ime_update','fcitx_update_status','restart_fcitx_assistant'].includes(name)),'assistant update cannot invoke input-method installer/restart');
- finish({ok:success,text:success?'reopening':'failed, existing version retained'});await pending;
- assert.equal(nodes.get('sync').disabled,success,'failed assistant update restores controls; successful update awaits restart');
+ finish({ok:success,awaitingConfirmation:confirmation,text:success?'reopening':'failed, existing version retained'});await pending;
+ assert.equal(nodes.get('sync').disabled,success && !confirmation,'failed assistant update restores controls; successful update awaits restart');
 }
-(async()=>{for(const frontend of ['fcitx5-rime','ibus-rime','platform-default']){await scenario(frontend,false);await scenario(frontend,true);}console.log('PASS: independent assistant updates on Fcitx5, IBus and macOS; task exclusion, input method untouched and failure recovery');})().catch(e=>{console.error(e);process.exitCode=1;});
+(async()=>{for(const frontend of ['fcitx5-rime','ibus-rime','platform-default']){await scenario(frontend,false);await scenario(frontend,true);}await scenario('qiwo-android',true,true);console.log('PASS: independent assistant updates on Fcitx5, IBus and macOS; task exclusion, input method untouched and failure recovery');})().catch(e=>{console.error(e);process.exitCode=1;});
