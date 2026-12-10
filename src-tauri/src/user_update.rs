@@ -505,7 +505,7 @@ mod tests {
         let p = base();
         cached(&p, "0.1.17");
         let previous = fs::read(p.join("current.json")).unwrap();
-        let mut child = Command::new("/bin/false").spawn().unwrap();
+        let mut child = Command::new("false").spawn().unwrap();
         assert!(activate(
             &p,
             "0.1.18",

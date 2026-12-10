@@ -17,6 +17,7 @@ mod fcitx;
 mod fcitx_update;
 mod native_management;
 mod sync_state;
+mod typing_features;
 mod update_network;
 #[cfg(unix)]
 mod user_update;
@@ -1923,6 +1924,15 @@ fn main() {
             cleanup::execute_sync_cleanup,
             cleanup::cancel_sync_cleanup,
             probe,
+            typing_features::grammar_model_status,
+            typing_features::grammar_model_install_online,
+            typing_features::grammar_model_import_local,
+            typing_features::grammar_model_uninstall,
+            typing_features::fuzzy_pinyin_get,
+            typing_features::fuzzy_pinyin_set,
+            typing_features::hotwords_status,
+            typing_features::hotwords_check_update,
+            typing_features::hotwords_update_from_archive,
             redeploy,
             rime_dir_display,
             check_update,

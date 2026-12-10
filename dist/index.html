@@ -167,6 +167,36 @@
     </div>
   </section>
 
+  <details id="typingFeatures" hidden>
+    <summary>输入体验设置</summary>
+    <fieldset id="typingControls">
+      <legend>万象 LTS 长句模型</legend>
+      <p id="grammarState"></p>
+      <label for="grammarMirror">下载镜像前缀（可选）</label><input id="grammarMirror" placeholder="默认直连 GitHub" />
+      <button id="grammarDownload">下载并启用（384 MB）</button>
+      <label for="grammarPath">本地 .gram 文件路径</label><input id="grammarPath" />
+      <label for="grammarHash">模型 SHA-256（留空跳过）</label><input id="grammarHash" />
+      <div class="row"><button id="grammarImport" class="secondary">导入模型</button><button id="grammarRemove" class="secondary">卸载并恢复轻量模型</button></div>
+    </fieldset>
+    <fieldset><legend>全拼模糊音</legend>
+      <label><input type="checkbox" class="cleanup-select" id="fuzzy0" />平翘舌 zh/ch/sh ↔ z/c/s</label>
+      <label><input type="checkbox" class="cleanup-select" id="fuzzy1" />an ↔ ang</label>
+      <label><input type="checkbox" class="cleanup-select" id="fuzzy2" />en ↔ eng</label>
+      <label><input type="checkbox" class="cleanup-select" id="fuzzy3" />in ↔ ing</label>
+      <label><input type="checkbox" class="cleanup-select" id="fuzzy4" />n ↔ l</label>
+      <label><input type="checkbox" class="cleanup-select" id="fuzzy5" />f ↔ h</label>
+      <button id="fuzzySave" disabled>保存模糊音并部署</button>
+    </fieldset>
+    <fieldset><legend>AI 热词包</legend>
+      <p id="hotState"></p><button id="hotCheck" class="secondary">检查更新</button>
+      <label for="hotPath">热词包 URL 或本地 .tar.gz 路径</label><input id="hotPath" />
+      <label for="hotHash">热词包 SHA-256</label><input id="hotHash" />
+      <button id="hotImport">更新 / 导入热词包</button>
+    </fieldset>
+    <p id="typingMessage" role="status"></p>
+  </details>
+  <script src="typing-features.js" defer></script>
+
 <script>
 window.onerror = (msg) => {
   const el = document.getElementById("status");

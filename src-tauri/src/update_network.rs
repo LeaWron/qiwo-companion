@@ -200,9 +200,9 @@ pub struct AssetDigest {
     pub sha256: String,
 }
 impl AssetDigest {
-    fn validate(&self) -> Result<(), String> {
+    fn validate(&self, limit: u64) -> Result<(), String> {
         if self.size == 0
-            || self.size > ASSET_LIMIT
+            || self.size > limit
             || self.sha256.len() != 64
             || !self.sha256.bytes().all(|c| c.is_ascii_hexdigit())
         {
@@ -226,7 +226,17 @@ pub async fn download(
     destination: &Path,
     expected: &AssetDigest,
 ) -> Result<(), String> {
-    expected.validate()?;
+    download_with_limit(client, url, destination, expected, ASSET_LIMIT).await
+}
+
+pub async fn download_with_limit(
+    client: &Client,
+    url: &str,
+    destination: &Path,
+    expected: &AssetDigest,
+    limit: u64,
+) -> Result<(), String> {
+    expected.validate(limit)?;
     let parent = destination.parent().ok_or("下载目标目录无效")?;
     tokio::fs::create_dir_all(parent)
         .await
@@ -435,7 +445,7 @@ pub fn asset_digest(size: u64, digest: Option<&str>) -> Result<AssetDigest, Stri
             .ok_or("发布附件缺少 SHA-256，未开始安装")?
             .into(),
     };
-    expected.validate()?;
+    expected.validate(ASSET_LIMIT)?;
     Ok(expected)
 }
 

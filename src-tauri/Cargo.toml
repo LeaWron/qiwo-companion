@@ -21,9 +21,12 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 
 sha2 = "0.10"
 
-[target.'cfg(unix)'.dependencies]
+tempfile = "3"
+serde_yaml = "0.9"
 flate2 = "1"
 tar = "0.4"
+
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
