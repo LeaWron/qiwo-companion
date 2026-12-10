@@ -10,6 +10,7 @@ use qiwo_sync::sync_engine::SyncEngine;
 use qiwo_sync::types::{Frontend, SyncMode, SyncRequest};
 use serde::{Deserialize, Serialize};
 
+mod ai_fallback;
 mod cleanup;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod fcitx;
@@ -1894,6 +1895,7 @@ fn main() {
         .setup(|_app| {
             #[cfg(unix)]
             user_update::signal_ready().map_err(std::io::Error::other)?;
+            ai_fallback::initialize();
             Ok(())
         })
         .on_window_event(|_window, _event| {
@@ -1910,6 +1912,10 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            ai_fallback::ai_fallback_get_config,
+            ai_fallback::ai_fallback_save_config,
+            ai_fallback::ai_fallback_test_connection,
+            ai_fallback::ai_fallback_rewrite,
             frontend_info,
             fcitx_status,
             fcitx_cancel,
@@ -1944,6 +1950,11 @@ fn main() {
             startup_action,
             open_url
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running qiwo companion");
+        .build(tauri::generate_context!())
+        .expect("error while building qiwo companion")
+        .run(|_, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                tauri::async_runtime::block_on(ai_fallback::shutdown());
+            }
+        });
 }

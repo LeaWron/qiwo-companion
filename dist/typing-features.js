@@ -26,7 +26,7 @@
   async function run(action) {
     if (busy) return;
     busy = true;
-    const fields = panel.querySelectorAll('fieldset');
+    const fields = panel.querySelectorAll(':scope > fieldset');
     fields.forEach(field => { field.disabled = true; });
     message.textContent = '处理中…';
     try { message.textContent = await action() || ''; }

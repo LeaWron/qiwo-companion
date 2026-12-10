@@ -2,7 +2,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('nod
 (async()=>{
  const requests=[];
  const context=vm.createContext({window:{QiwoAndroid:{postMessage:s=>requests.push(JSON.parse(s))}},Map,Promise,JSON});
- vm.runInContext(fs.readFileSync('dist/mobile-host.js','utf8'),context);
+ vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../dist/mobile-host.js'),'utf8'),context);
  const api=context.window.__QIWO_ASSISTANT__;
  const first=api.invoke('probe',{password:'not logged'}),second=api.invoke('load_config');
  assert.notEqual(requests[0].id,requests[1].id);

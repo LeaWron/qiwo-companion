@@ -193,6 +193,25 @@
       <label for="hotHash">热词包 SHA-256</label><input id="hotHash" />
       <button id="hotImport">更新 / 导入热词包</button>
     </fieldset>
+    <details id="aiSettings">
+      <summary>AI 整句兜底（用户自配）</summary>
+      <p class="hint">纯可选：支持本地 Ollama / llama.cpp 或自配 OpenAI 兼容 API Key。启用后需保持助手运行。使用远程接口时，触发的输入码会发送到该地址。</p>
+      <fieldset id="aiFields" disabled><legend>模型接口</legend>
+        <label><input id="aiEnabled" type="checkbox" class="cleanup-select">启用 AI 整句兜底</label>
+        <label for="aiPreset">预设</label><select id="aiPreset"><option value="ollama">本地 Ollama</option><option value="openai_compatible">OpenAI 兼容</option></select>
+        <label for="aiBase">Base URL</label><input id="aiBase">
+        <label for="aiModel">模型名称</label><input id="aiModel">
+        <label for="aiKey">API Key</label><input id="aiKey" type="password" autocomplete="off">
+        <label for="aiTimeout">请求超时（毫秒）</label><input id="aiTimeout" type="number" min="500" max="10000">
+        <label><input id="aiAuto" type="checkbox" class="cleanup-select">长句自动异步兜底</label>
+        <label for="aiMin">最小码长</label><input id="aiMin" type="number" min="1" max="256">
+        <label for="aiDelay">停顿防抖（毫秒）</label><input id="aiDelay" type="number" min="0" max="5000">
+        <p class="hint">Ctrl+Shift+G 手动触发，结果显示为第 1 候选 [AI]。自动查询命中时显示为第 2 候选。</p>
+        <div class="row"><button id="aiSave">保存 AI 设置</button><button id="aiTest" class="secondary">测试已保存接口</button></div>
+      </fieldset>
+      <p id="aiStatus" role="status"></p>
+    </details>
+    <script src="ai-fallback.js" defer></script>
     <p id="typingMessage" role="status"></p>
   </details>
   <script src="typing-features.js" defer></script>
