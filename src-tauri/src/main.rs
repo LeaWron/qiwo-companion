@@ -449,10 +449,10 @@ fn platform_save(config: &WebDavConfig) -> Result<(), String> {
     fs::write(&path, text).map_err(|e| e.to_string())
 }
 
-/// GKeyFile（glib）格式的最小实现，只覆盖 qiwo-lin 用到的部分：单个组、
+/// GKeyFile（glib）格式的最小实现，只覆盖 qiwo-ibus 用到的部分：单个组、
 /// 字符串值、glib 的转义规则。
 ///
-/// 不做成 Linux 专属是为了能在任何平台上跑单元测试——这块要和 qiwo-lin 的
+/// 不做成 Linux 专属是为了能在任何平台上跑单元测试——这块要和 qiwo-ibus 的
 /// `qiwo_webdav_config.c` 逐字对齐，写错的后果是「在助手里配了、引擎看不见」，
 /// 而那种故障只在真机上才暴露。
 // 只有 Linux 的配置层会调用它，但刻意不加 cfg——这块要跟 C 侧逐字对齐，
@@ -601,7 +601,7 @@ mod keyfile {
     }
 }
 
-/// Linux 的配置层：直接读写 qiwo-lin 引擎那份 `webdav.conf`，密码走
+/// Linux 的配置层：直接读写 qiwo-ibus 引擎那份 `webdav.conf`，密码走
 /// Secret Service（GNOME Keyring / KWallet）。
 ///
 /// 此前助手在 Linux 上用的是自己的 `<Rime 用户目录>/.qiwo-sync/webdav.ini`，
@@ -625,7 +625,7 @@ mod linux_config {
             .join("webdav.conf")
     }
 
-    /// Secret Service 里的那一条，属性必须与 qiwo-lin 的 SecretSchema 完全一致。
+    /// Secret Service 里的那一条，属性必须与 qiwo-ibus 的 SecretSchema 完全一致。
     ///
     /// libsecret 的 `secret_password_store_sync` 除了 schema 里声明的属性，还会
     /// 把 schema 名字作为 `xdg:schema` 属性一起写进去（我们这个 schema 用的是
@@ -1636,7 +1636,7 @@ fn installed_ime_version() -> Option<String> {
 fn installed_ime_version() -> Option<String> {
     // Windows 读注册表的 DisplayVersion、macOS 读 Info.plist 的 CFBundleVersion，
     // Linux 上没有等价的注册表或包内元数据——IBus 组件的 <version> 是组件协议
-    // 版本，不是产品版本。所以 qiwo-lin 的 CMake 装一个纯文本文件专门给这里读。
+    // 版本，不是产品版本。所以 qiwo-ibus 的 CMake 装一个纯文本文件专门给这里读。
     //
     // 顺带一提：在装这个文件之前，引擎编进去的版本一直是上游 ibus-rime 的
     // 2.0.0，就算读到了也会得出「本地比 lin-v0.1.0 新」。

@@ -37,7 +37,7 @@ winreg = "0.52"
 plist = "1"
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
-# 与 qiwo-lin 的 libsecret 存取同一个钥匙环条目；用纯 Rust 的 D-Bus 客户端，
+# 与 qiwo-ibus 的 libsecret 存取同一个钥匙环条目；用纯 Rust 的 D-Bus 客户端，
 # 免得给助手引入 libsecret 的构建期依赖。
 secret-service = { version = "4", default-features = false, features = ["rt-async-io-crypto-rust"] }
 # Already used by Tauri/GTK; bounded calls to the explicitly selected Fcitx instance.

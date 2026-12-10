@@ -62,7 +62,7 @@ WinSparkle / Sparkle，托盘那条「检查更新」已经是一键下载安装
 |------|------|
 | Windows | 注册表 `HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\Qiwo` 的 `DisplayVersion`（32 位视图） |
 | macOS | `/Library/Input Methods/Qiwo.app/Contents/Info.plist` 的 `CFBundleVersion` |
-| Linux | `/usr/share/qiwo/VERSION`（或 `/usr/local` 下同名文件）——Linux 没有注册表或包内元数据的等价物，这个纯文本文件是 qiwo-lin 的 CMake 专门为此装的 |
+| Linux | `/usr/share/qiwo/VERSION`（或 `/usr/local` 下同名文件）——Linux 没有注册表或包内元数据的等价物，这个纯文本文件是 qiwo-ibus 的 CMake 专门为此装的 |
 
 ### 配置存在哪
 
@@ -76,14 +76,14 @@ WinSparkle / Sparkle，托盘那条「检查更新」已经是一键下载安装
 
 Linux 上没有可用的 Secret Service 时（无 D-Bus、没有钥匙环守护进程、用户拒绝
 解锁），回落到把明文写进 `webdav.conf` 并标 `password_storage_mode=local-file`
-——与 qiwo-lin 引擎的行为逐字一致。
+——与 qiwo-ibus 引擎的行为逐字一致。
 
 早期版本的助手在 Linux 上用的是自己的 `<Rime 用户目录>/.qiwo-sync/webdav.ini`，
 与引擎那份互不相干，在一边配了另一边看不见。现在首次加载时会自动迁移一次
 （读旧 ini → 写 `webdav.conf` + 钥匙环 → 抹掉旧 ini 里的明文密码键）。
 
 GKeyFile 的转义规则由 `keyfile` 模块实现，带单元测试且不加 `cfg`——这块要跟
-qiwo-lin 的 C 侧逐字对齐，写错的后果是「在助手里配了、引擎看不见」，
+qiwo-ibus 的 C 侧逐字对齐，写错的后果是「在助手里配了、引擎看不见」，
 而那种故障只在真机上才暴露。
 
 ## 构建
