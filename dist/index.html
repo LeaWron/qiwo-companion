@@ -193,6 +193,25 @@
       <label for="hotHash">热词包 SHA-256</label><input id="hotHash" />
       <button id="hotImport">更新 / 导入热词包</button>
     </fieldset>
+    <details id="optionalDicts">
+      <summary>可选专业细胞词库（按领域按需安装）</summary>
+      <fieldset id="optionalFields">
+        <legend>领域词库</legend>
+        <label for="optionalMirror">下载镜像前缀（可选）</label>
+        <input id="optionalMirror" placeholder="默认从 GitHub Releases 下载">
+        <details><summary>从本地文件或指定地址导入</summary>
+          <label for="optionalSource">本地 .tar.gz / .dict.yaml 路径或领域包 URL</label>
+          <input id="optionalSource">
+          <label for="optionalHash">源文件 SHA-256（自定义单词典可选）</label>
+          <input id="optionalHash">
+          <p class="hint">填写后，在对应领域点击「导入」。官方文件按内置清单校验。</p>
+        </details>
+        <div id="optionalRows"></div>
+        <div class="row"><button id="optionalInstall" disabled>安装所选领域</button><button id="optionalRemove" class="secondary" disabled>卸载所选领域</button></div>
+      </fieldset>
+      <p id="optionalStatus" role="status"></p>
+    </details>
+    <script src="optional-dicts.js" defer></script>
     <details id="aiSettings">
       <summary>AI 整句兜底（用户自配）</summary>
       <p class="hint">纯可选：支持本地 Ollama / llama.cpp 或自配 OpenAI 兼容 API Key。启用后需保持助手运行。使用远程接口时，触发的输入码会发送到该地址。</p>

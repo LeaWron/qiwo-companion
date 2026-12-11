@@ -1,0 +1,271 @@
+{
+  "schema": 1,
+  "tag": "optional-dicts-v1-32807835203b4670",
+  "url_template": "https://github.com/LeaWron/qiwo-releases/releases/download/optional-dicts-v1-32807835203b4670/{filename}",
+  "packs": [
+    {
+      "id": "composite",
+      "name": "综合扩展",
+      "description": "跨领域通用扩展词汇",
+      "entries": 622481,
+      "filename": "qiwo-optional-composite.tar.gz",
+      "size": 7179062,
+      "sha256": "45823a362a2d0edc63cd74f9fdca709041feb4d8e07d9fb56739c87f28b80617",
+      "files": [
+        {
+          "name": "composite.dict.yaml",
+          "entries": 622481,
+          "size": 21171671,
+          "sha256": "a5f872f95f07028b5085667dc6ededfd02215e5431d6dfec0efa197e6f6445a3"
+        }
+      ],
+      "url": "https://github.com/LeaWron/qiwo-releases/releases/download/optional-dicts-v1-32807835203b4670/qiwo-optional-composite.tar.gz"
+    },
+    {
+      "id": "game",
+      "name": "游戏",
+      "description": "游戏名称、角色和装备术语",
+      "entries": 150735,
+      "filename": "qiwo-optional-game.tar.gz",
+      "size": 1858351,
+      "sha256": "8a9b18e6f59d2c736c9db3f33b244cb17d7ba97c9595d4eaf4e3c6affe082ad6",
+      "files": [
+        {
+          "name": "game.dict.yaml",
+          "entries": 150735,
+          "size": 5328000,
+          "sha256": "21492db38d7142c472656f15389ff90f0b6a6317f2ea30771c95c32064f975cb"
+        }
+      ],
+      "url": "https://github.com/LeaWron/qiwo-releases/releases/download/optional-dicts-v1-32807835203b4670/qiwo-optional-game.tar.gz"
+    },
+    {
+      "id": "food",
+      "name": "美食",
+      "description": "菜品、食材与烹饪词汇",
+      "entries": 144441,
+      "filename": "qiwo-optional-food.tar.gz",
+      "size": 1248639,
+      "sha256": "00b63e11fa960feb65b29d531985b6ec0734c8f3be2ddbcdcf0c61f2ebaaeca6",
+      "files": [
+        {
+          "name": "food.dict.yaml",
+          "entries": 144441,
+          "size": 4573637,
+          "sha256": "57fe2e0dbbab63ed14e04564ca82daabf00226d3c8d65770f5d8ec8c71acaf14"
+        }
+      ],
+      "url": "https://github.com/LeaWron/qiwo-releases/releases/download/optional-dicts-v1-32807835203b4670/qiwo-optional-food.tar.gz"
+    },
+    {
+      "id": "medication",
+      "name": "医药健康",
+      "description": "医学、药品与健康词汇",
+      "entries": 129408,
+      "filename": "qiwo-optional-medication.tar.gz",
+      "size": 1689119,
+      "sha256": "c05a9d2cc6ac6d2cb8081f51acb2d5100bbfe23cd868445533bb69ffb6b18082",
+      "files": [
+        {
+          "name": "medication.dict.yaml",
+          "entries": 129408,
+          "size": 5522609,
+          "sha256": "f58f41c6167aac2c34fe73f6eeacc00693d27d5adb16b8d977acfd33fa76172f"
+        }
+      ],
+      "url": "https://github.com/LeaWron/qiwo-releases/releases/download/optional-dicts-v1-32807835203b4670/qiwo-optional-medication.tar.gz"
+    },
+    {
+      "id": "shulihua",
+      "name": "数理化",
+      "description": "数学、物理和化学术语",
+      "entries": 36744,
+      "filename": "qiwo-optional-shulihua.tar.gz",
+      "size": 409683,
+      "sha256": "11c6cfc1f049ca1b372ec5f6ec6a93062870e51f121c9befea3beea5af6c71ee",
+      "files": [
+        {
+          "name": "shulihua.dict.yaml",
+          "entries": 36744,
+          "size": 1328820,
+          "sha256": "87fd06c33065443f68a16ab2faa3f12ec0c42b4cd582a1b18001bc5b599d008e"
+        }
+      ],
+      "url": "https://github.com/LeaWron/qiwo-releases/releases/download/optional-dicts-v1-32807835203b4670/qiwo-optional-shulihua.tar.gz"
+    },
+    {
+      "id": "literature",
+      "name": "文学诗词",
+      "description": "文学作品、诗词与名句",
+      "entries": 35466,
+      "filename": "qiwo-optional-literature.tar.gz",
+      "size": 612892,
+      "sha256": "a7bf9922eca41b54b3fa202a50e5824ded367001bf305f6c4466685382b6e16d",
+      "files": [
+        {
+          "name": "literature.dict.yaml",
+          "entries": 35466,
+          "size": 1384734,
+          "sha256": "12cbcd05d0b5d9af38d9a060c1afacf55f492e9ab019fbd373fcf7029b62c580"
+        }
+      ],
+      "url": "https://github.com/LeaWron/qiwo-releases/releases/download/optional-dicts-v1-32807835203b4670/qiwo-optional-literature.tar.gz"
+    },
+    {
+      "id": "history",
+      "name": "历史地理",
+      "description": "历史事件、地理名词与地名",
+      "entries": 28960,
+      "filename": "qiwo-optional-history.tar.gz",
+      "size": 288825,
+      "sha256": "56c294d1b37e0e3fbe1fcdb9ab4eae42443bce4c6a7ccf0918c942324f0e0717",
+      "files": [
+        {
+          "name": "history.dict.yaml",
+          "entries": 19957,
+          "size": 465641,
+          "sha256": "ef2a7e08e9d2729d36d1e24cbd3f3444cca1b0eb4fae11cc0e0f925cf1525305"
+        },
+        {
+          "name": "geography.dict.yaml",
+          "entries": 2607,
+          "size": 85547,
+          "sha256": "f78cec3f88f6bbcb8970c6174d68819df16d0f1a7731fa8ecf30f7e15602b956"
+        },
+        {
+          "name": "place.dict.yaml",
+          "entries": 6396,
+          "size": 162265,
+          "sha256": "38dd1c72c4119f47a607fc542c528b54ead9c819cfbd5f7f508f8b4be1aae88b"
+        }
+      ],
+      "url": "https://github.com/LeaWron/qiwo-releases/releases/download/optional-dicts-v1-32807835203b4670/qiwo-optional-history.tar.gz"
+    },
+    {
+      "id": "sport",
+      "name": "体育棋牌",
+      "description": "体育项目、棋类与牌类术语",
+      "entries": 16640,
+      "filename": "qiwo-optional-sport.tar.gz",
+      "size": 199074,
+      "sha256": "f681107427d86f6736749814053684d7b6007a07ca5ddeaad60c20b63b7145f2",
+      "files": [
+        {
+          "name": "sport.dict.yaml",
+          "entries": 13264,
+          "size": 436217,
+          "sha256": "9d11c24c6f5d5e34d4cc493fa6c416f7e76e3274afbec026520ce6375d8b6c41"
+        },
+        {
+          "name": "chess.dict.yaml",
+          "entries": 154,
+          "size": 4107,
+          "sha256": "2233505702dd3223fa7c73ead8f15da3541cd9047516fa834e1e5d7c022b6568"
+        },
+        {
+          "name": "chess2.dict.yaml",
+          "entries": 3222,
+          "size": 97902,
+          "sha256": "94c37cc0ace9c67caed6f30866eb06f765aa5a6df31bff8d4f1599ce5b33073f"
+        }
+      ],
+      "url": "https://github.com/LeaWron/qiwo-releases/releases/download/optional-dicts-v1-32807835203b4670/qiwo-optional-sport.tar.gz"
+    },
+    {
+      "id": "name",
+      "name": "人名",
+      "description": "常见姓名及译名",
+      "entries": 19713,
+      "filename": "qiwo-optional-name.tar.gz",
+      "size": 238649,
+      "sha256": "6b7467f2d84d48a3d820789bbf04f83ea56069475068dce061ef72c5d3cfbcae",
+      "files": [
+        {
+          "name": "name.dict.yaml",
+          "entries": 1353,
+          "size": 33000,
+          "sha256": "20a78855eb278142ac94aa5aee5d10f6a52071c42b3770fffddfd1fbe5f8d37c"
+        },
+        {
+          "name": "name2.dict.yaml",
+          "entries": 18360,
+          "size": 588787,
+          "sha256": "556cf9fa06032a6b41fb0727eed1e93dd739a6fde6c48a4d90b00a9a9272e5b4"
+        }
+      ],
+      "url": "https://github.com/LeaWron/qiwo-releases/releases/download/optional-dicts-v1-32807835203b4670/qiwo-optional-name.tar.gz"
+    },
+    {
+      "id": "industry_product",
+      "name": "工业产品",
+      "description": "工业品、商品与产品名称",
+      "entries": 2980,
+      "filename": "qiwo-optional-industry_product.tar.gz",
+      "size": 37184,
+      "sha256": "6f76b0b3ef7f098e938f58e1dedb9917e4dc28a475fca04b84860349bfac8085",
+      "files": [
+        {
+          "name": "industry_product.dict.yaml",
+          "entries": 2980,
+          "size": 108977,
+          "sha256": "83bac41f9c637d5653772a4a20665cd10f73ac1762cc3a979b236a65a6c8d8e0"
+        }
+      ],
+      "url": "https://github.com/LeaWron/qiwo-releases/releases/download/optional-dicts-v1-32807835203b4670/qiwo-optional-industry_product.tar.gz"
+    },
+    {
+      "id": "animal",
+      "name": "动物",
+      "description": "动物名称与分类词汇",
+      "entries": 575,
+      "filename": "qiwo-optional-animal.tar.gz",
+      "size": 6915,
+      "sha256": "5307743caa8e3af49c03cd8c41b861a34940fb46fa4027eac8055cf01fbb2da5",
+      "files": [
+        {
+          "name": "animal.dict.yaml",
+          "entries": 575,
+          "size": 18797,
+          "sha256": "c57169a197638b25dc550496418ba3e1732ea3fdba981eb566f4b6b98a306479"
+        }
+      ],
+      "url": "https://github.com/LeaWron/qiwo-releases/releases/download/optional-dicts-v1-32807835203b4670/qiwo-optional-animal.tar.gz"
+    },
+    {
+      "id": "inputmethod",
+      "name": "输入法",
+      "description": "输入法与文字录入术语",
+      "entries": 123,
+      "filename": "qiwo-optional-inputmethod.tar.gz",
+      "size": 1978,
+      "sha256": "227b8de867932681fe0d809650825b11069e01c2a0648d12b5ac9264631a2769",
+      "files": [
+        {
+          "name": "inputmethod.dict.yaml",
+          "entries": 123,
+          "size": 4067,
+          "sha256": "20008c6997112c269061d45572d353df5b9bd83c47bbd1c5bc35ccf64c7855f6"
+        }
+      ],
+      "url": "https://github.com/LeaWron/qiwo-releases/releases/download/optional-dicts-v1-32807835203b4670/qiwo-optional-inputmethod.tar.gz"
+    },
+    {
+      "id": "luna",
+      "name": "明月补充",
+      "description": "明月拼音补充词汇",
+      "entries": 97965,
+      "filename": "qiwo-optional-luna.tar.gz",
+      "size": 911814,
+      "sha256": "b696e23f4aa21582d1c10c4b681336eda79b557c535179ebfb2437eb4070ad75",
+      "files": [
+        {
+          "name": "luna.dict.yaml",
+          "entries": 97965,
+          "size": 2248452,
+          "sha256": "3bf03f7ed47bc51f1017189fb19b1bfced265144d5787a2d93f6481a390e1b55"
+        }
+      ],
+      "url": "https://github.com/LeaWron/qiwo-releases/releases/download/optional-dicts-v1-32807835203b4670/qiwo-optional-luna.tar.gz"
+    }
+  ]
+}

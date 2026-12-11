@@ -17,6 +17,7 @@ mod fcitx;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod fcitx_update;
 mod native_management;
+mod optional_dicts;
 mod sync_state;
 mod typing_features;
 mod update_network;
@@ -1930,6 +1931,10 @@ fn main() {
             cleanup::execute_sync_cleanup,
             cleanup::cancel_sync_cleanup,
             probe,
+            optional_dicts::optional_dicts_list,
+            optional_dicts::optional_dicts_install,
+            optional_dicts::optional_dicts_uninstall,
+            optional_dicts::optional_dicts_apply,
             typing_features::grammar_model_status,
             typing_features::grammar_model_install_online,
             typing_features::grammar_model_import_local,

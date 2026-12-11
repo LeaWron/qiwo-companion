@@ -20,19 +20,19 @@ type Result<T> = std::result::Result<T, String>;
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
-async fn directory() -> Result<PathBuf> {
+pub(super) async fn directory() -> Result<PathBuf> {
     super::rime_dir_display().await.map(PathBuf::from)
 }
-fn stage(dir: &Path) -> Result<TempDir> {
+pub(super) fn stage(dir: &Path) -> Result<TempDir> {
     fs::create_dir_all(dir).map_err(err)?;
     tempfile::tempdir_in(dir).map_err(err)
 }
-fn lock() -> Result<tokio::sync::MutexGuard<'static, ()>> {
+pub(super) fn lock() -> Result<tokio::sync::MutexGuard<'static, ()>> {
     super::sync_gate()
         .try_lock()
         .map_err(|_| "另一项维护任务正在进行".into())
 }
-async fn deploy() -> Result<()> {
+pub(super) async fn deploy() -> Result<()> {
     let result =
         tauri::async_runtime::spawn_blocking(|| super::native_management::sync_action("deploy"))
             .await
@@ -222,20 +222,19 @@ fn reference(i: usize, j: usize) -> Yaml {
 fn custom(dir: &Path) -> Result<Yaml> {
     serde_yaml::from_slice(&optional(&dir.join(CUSTOM))?.unwrap_or_default()).map_err(err)
 }
-fn algebra_key(yaml: &Yaml) -> &'static str {
-    if yaml["patch"]["speller/algebra/+"].is_null()
-        && yaml["patch"]["speller/algebra"].is_sequence()
-    {
-        "speller/algebra"
-    } else {
-        "speller/algebra/+"
-    }
-}
+const ALGEBRA_KEYS: [&str; 2] = ["speller/algebra", "speller/algebra/+"];
 fn fuzzy(dir: &Path) -> Result<[bool; 6]> {
     let yaml = custom(dir)?;
-    let rules = yaml["patch"][algebra_key(&yaml)].as_sequence();
     Ok(std::array::from_fn(|i| {
-        rules.is_some_and(|rules| (0..2).all(|j| rules.contains(&reference(i, j))))
+        RULES[i].iter().enumerate().all(|(j, rule)| {
+            ALGEBRA_KEYS
+                .iter()
+                .filter_map(|key| yaml["patch"][*key].as_sequence())
+                .any(|list| {
+                    list.iter()
+                        .any(|v| v.as_str() == Some(*rule) || *v == reference(i, j))
+                })
+        })
     }))
 }
 fn save_fuzzy(dir: &Path, options: [bool; 6]) -> Result<()> {
@@ -246,32 +245,35 @@ fn save_fuzzy(dir: &Path, options: [bool; 6]) -> Result<()> {
     {
         return Err("无法合并自定义补丁".into());
     }
-    let key = algebra_key(&yaml);
-    let value = &mut yaml["patch"][key];
+    for key in ALGEBRA_KEYS {
+        if let Some(list) = yaml["patch"].get_mut(key).and_then(Yaml::as_sequence_mut) {
+            list.retain(|v| {
+                !v["__include"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("qiwo_fuzzy:"))
+                    && !RULES.iter().flatten().any(|rule| v.as_str() == Some(*rule))
+            });
+        }
+    }
+    let value = &mut yaml["patch"]["speller/algebra/+"];
     if value.is_null() {
-        *value = Yaml::Sequence(vec![])
+        *value = Yaml::Sequence(vec![]);
     }
     let list = value
         .as_sequence_mut()
         .ok_or("自定义 algebra 追加项不是列表")?;
-    let mut defs = BTreeMap::new();
-    for (i, pair) in RULES.iter().enumerate() {
-        for (j, rule) in pair.iter().enumerate() {
-            let item = reference(i, j);
-            list.retain(|v| v != &item);
-            if options[i] {
-                list.push(item);
-                defs.insert(format!("group{i}_{j}"), rule);
-            }
+    for (pair, enabled) in RULES.iter().zip(options) {
+        if enabled {
+            list.extend(pair.iter().map(|rule| Yaml::from(*rule)));
         }
     }
-    for (name, data) in [
-        (FUZZY, serde_yaml::to_string(&defs)),
-        (CUSTOM, serde_yaml::to_string(&yaml)),
-    ] {
-        fs::write(temp.path().join(name), data.map_err(err)?).map_err(err)?
-    }
-    publish(dir, temp.path(), &[FUZZY, CUSTOM], false)
+    fs::write(
+        temp.path().join(CUSTOM),
+        serde_yaml::to_string(&yaml).map_err(err)?,
+    )
+    .map_err(err)?;
+    publish(dir, temp.path(), &[CUSTOM], false)?;
+    publish(dir, temp.path(), &[FUZZY], true)
 }
 #[tauri::command]
 pub async fn fuzzy_pinyin_get() -> Result<[bool; 6]> {
@@ -487,7 +489,7 @@ mod tests {
             for bytes in [b"model", b"wrong"] {
                 let (mut stream, _) = listener.accept().unwrap();
                 let mut req = [0; 1024];
-                stream.read(&mut req).unwrap();
+                assert!(stream.read(&mut req).unwrap() > 0);
                 stream
                     .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\n")
                     .unwrap();
@@ -550,12 +552,34 @@ mod tests {
                 let rules = yaml["patch"][key].as_sequence().unwrap();
                 assert_eq!(rules[0].as_str(), Some("abbrev/example/"));
                 assert_eq!(rules[1].as_str(), Some("derive/example/"));
-                assert_eq!(rules.len(), 2 + 2 * options.iter().filter(|x| **x).count());
+                let appended = yaml["patch"]["speller/algebra/+"].as_sequence().unwrap();
+                let offset = if key == "speller/algebra/+" { 2 } else { 0 };
+                assert_eq!(
+                    appended.len(),
+                    offset + 2 * options.iter().filter(|x| **x).count()
+                );
+                assert!(!dir.path().join(FUZZY).exists());
             }
         }
         let dir = tempfile::tempdir().unwrap();
         save_fuzzy(dir.path(), [true; 6]).unwrap();
         assert!(custom(dir.path()).unwrap()["patch"]["speller/algebra"].is_null());
+    }
+    #[test]
+    fn migrates_legacy_fuzzy_rules_to_synced_patch() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(CUSTOM), "patch:\n  speller/algebra/+: [{__include: 'qiwo_fuzzy:/group0_0'}, {__include: 'qiwo_fuzzy:/group0_1'}]\n").unwrap();
+        fs::write(dir.path().join(FUZZY), "group0_0: old").unwrap();
+        let options = [true, false, false, false, false, false];
+        assert_eq!(fuzzy(dir.path()).unwrap(), options);
+        save_fuzzy(dir.path(), options).unwrap();
+        assert!(!dir.path().join(FUZZY).exists());
+        let yaml = custom(dir.path()).unwrap();
+        assert!(yaml["patch"].get("speller/algebra").is_none());
+        assert_eq!(
+            yaml["patch"]["speller/algebra/+"],
+            serde_yaml::to_value(RULES[0]).unwrap()
+        );
     }
     fn archive(bad_manifest: bool) -> Vec<u8> {
         let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
