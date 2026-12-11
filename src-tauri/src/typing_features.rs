@@ -45,7 +45,7 @@ pub(super) async fn deploy() -> Result<()> {
 }
 
 // Prepare rollback copies before replacing any destination. All names are internal constants.
-fn publish(dir: &Path, staging: &Path, names: &[&str], remove: bool) -> Result<()> {
+fn publish(dir: &Path, staging: &Path, names: &[&str], remove: &[&str]) -> Result<()> {
     let backups = stage(dir)?;
     for name in names {
         let dest = dir.join(name);
@@ -60,7 +60,7 @@ fn publish(dir: &Path, staging: &Path, names: &[&str], remove: bool) -> Result<(
     }
     for (i, name) in names.iter().enumerate() {
         let dest = dir.join(name);
-        let result = if remove {
+        let result = if remove.contains(name) {
             if backups.path().join(name).exists() {
                 fs::remove_file(dest)
             } else {
@@ -99,13 +99,57 @@ pub struct ModelStatus {
     size: u64,
     config_size: u64,
 }
-fn model_status(dir: &Path) -> Result<ModelStatus> {
-    let size = match fs::metadata(dir.join(MODEL)) {
-        Ok(m) => Some(m.len()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        Err(e) => return Err(err(e)),
-    };
-    let config = optional(&dir.join(CONFIG))?.unwrap_or_default();
+fn shared_data_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        super::find_qiwo_deployer()?
+            .parent()
+            .map(|p| p.join("data"))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Some(PathBuf::from(
+            "/Library/Input Methods/Qiwo.app/Contents/SharedSupport",
+        ))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let frontend = if super::is_fcitx() {
+            "qiwo-fcitx5/rime-data"
+        } else {
+            "qiwo/rime-data"
+        };
+        [
+            Path::new("/usr/share").join(frontend),
+            Path::new("/usr/local/share").join(frontend),
+            PathBuf::from("/usr/share/rime-data"),
+        ]
+        .into_iter()
+        .find(|dir| dir.join("rime_frost.schema.yaml").is_file())
+    }
+}
+
+fn model_size(dir: &Path) -> Result<Option<u64>> {
+    match fs::metadata(dir.join(MODEL)) {
+        Ok(m) if m.is_file() => Ok(Some(m.len())),
+        Ok(_) => Err(format!("模型路径不是文件：{}", dir.join(MODEL).display())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(err(e)),
+    }
+}
+
+fn model_status(dir: &Path, shared: Option<&Path>) -> Result<ModelStatus> {
+    let mut size = None;
+    let mut config = None;
+    for root in std::iter::once(dir).chain(shared) {
+        if size.is_none() {
+            size = model_size(root)?;
+        }
+        if config.is_none() {
+            config = optional(&root.join(CONFIG))?;
+        }
+    }
+    let config = config.unwrap_or_default();
     let yaml: serde_yaml::Value = serde_yaml::from_slice(&config).map_err(err)?;
     Ok(ModelStatus {
         installed: size.is_some(),
@@ -117,11 +161,11 @@ fn model_status(dir: &Path) -> Result<ModelStatus> {
 }
 #[tauri::command]
 pub async fn grammar_model_status() -> Result<ModelStatus> {
-    model_status(&directory().await?)
+    model_status(&directory().await?, shared_data_dir().as_deref())
 }
 fn activate(dir: &Path, temp: &Path) -> Result<()> {
     fs::write(temp.join(CONFIG), GRAMMAR).map_err(err)?;
-    publish(dir, temp, &[MODEL, CONFIG], false)
+    publish(dir, temp, &[MODEL, CONFIG], &[])
 }
 #[tauri::command]
 pub async fn grammar_model_install_online(mirror_prefix: Option<String>) -> Result<()> {
@@ -195,11 +239,25 @@ pub async fn grammar_model_import_local(
     .map_err(err)??;
     deploy().await
 }
+fn uninstall_model(dir: &Path, shared: Option<&Path>) -> Result<()> {
+    let temp = stage(dir)?;
+    if let Some(root) = shared {
+        if model_size(root)?.is_some() {
+            fs::write(
+                temp.path().join(CONFIG),
+                "grammar:\n  language: zh-moqi\n  non_collocation_penalty: -4\n",
+            )
+            .map_err(err)?;
+            return publish(dir, temp.path(), &[CONFIG, MODEL], &[MODEL]);
+        }
+    }
+    publish(dir, temp.path(), &[MODEL, CONFIG], &[MODEL, CONFIG])
+}
 #[tauri::command]
 pub async fn grammar_model_uninstall() -> Result<()> {
     let _lock = lock()?;
     let dir = directory().await?;
-    publish(&dir, &dir, &[MODEL, CONFIG], true)?;
+    uninstall_model(&dir, shared_data_dir().as_deref())?;
     deploy().await
 }
 
@@ -272,8 +330,8 @@ fn save_fuzzy(dir: &Path, options: [bool; 6]) -> Result<()> {
         serde_yaml::to_string(&yaml).map_err(err)?,
     )
     .map_err(err)?;
-    publish(dir, temp.path(), &[CUSTOM], false)?;
-    publish(dir, temp.path(), &[FUZZY], true)
+    publish(dir, temp.path(), &[CUSTOM], &[])?;
+    publish(dir, temp.path(), &[FUZZY], &[FUZZY])
 }
 #[tauri::command]
 pub async fn fuzzy_pinyin_get() -> Result<[bool; 6]> {
@@ -391,7 +449,7 @@ fn unpack(dir: &Path, bytes: &[u8], expected: &str) -> Result<()> {
     .map_err(err)?;
     let mut names = HOT_FILES.to_vec();
     names.push("qiwo-package.json");
-    publish(&hot, temp.path(), &names, false)
+    publish(&hot, temp.path(), &names, &[])
 }
 #[tauri::command]
 pub async fn hotwords_status() -> Result<HotStatus> {
@@ -514,7 +572,7 @@ mod tests {
         worker.join().unwrap();
         assert_eq!(fs::read(dir.path().join(MODEL)).unwrap(), b"model");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
-        assert!(model_status(dir.path()).unwrap().enabled);
+        assert!(model_status(dir.path(), None).unwrap().enabled);
     }
     #[test]
     fn local_model_import_and_uninstall() {
@@ -522,12 +580,43 @@ mod tests {
         let source = dir.path().join("local.gram");
         fs::write(&source, b"local").unwrap();
         assert!(import(dir.path(), &source, Some(MODEL_HASH)).is_err());
-        assert!(!model_status(dir.path()).unwrap().installed);
+        assert!(!model_status(dir.path(), None).unwrap().installed);
         import(dir.path(), &source, None).unwrap();
-        assert_eq!(model_status(dir.path()).unwrap().size, 5);
-        publish(dir.path(), dir.path(), &[MODEL, CONFIG], true).unwrap();
-        assert!(!model_status(dir.path()).unwrap().enabled);
+        assert_eq!(model_status(dir.path(), None).unwrap().size, 5);
+        uninstall_model(dir.path(), None).unwrap();
+        assert!(!model_status(dir.path(), None).unwrap().enabled);
         assert!(!dir.path().join(CONFIG).exists());
+    }
+    #[test]
+    fn shared_model_uses_user_overrides_and_uninstalls_without_changing_shared_files() {
+        let user = tempfile::tempdir().unwrap();
+        let shared = tempfile::tempdir().unwrap();
+        let root = Some(shared.path());
+        fs::write(shared.path().join(CONFIG), GRAMMAR).unwrap();
+        fs::write(shared.path().join(MODEL), b"shared").unwrap();
+        let status = model_status(user.path(), root).unwrap();
+        assert!(status.installed && status.enabled);
+        assert_eq!(status.size, 6);
+        for local in [false, true] {
+            if local {
+                fs::write(user.path().join(CONFIG), GRAMMAR).unwrap();
+                fs::write(user.path().join(MODEL), b"local").unwrap();
+                assert_eq!(model_status(user.path(), root).unwrap().size, 5);
+            }
+            uninstall_model(user.path(), root).unwrap();
+            let status = model_status(user.path(), root).unwrap();
+            assert!(status.installed && !status.enabled);
+            assert_eq!(status.size, 6);
+            assert!(!user.path().join(MODEL).exists());
+            let config: Yaml =
+                serde_yaml::from_slice(&fs::read(user.path().join(CONFIG)).unwrap()).unwrap();
+            assert_eq!(config["grammar"]["language"].as_str(), Some("zh-moqi"));
+            assert_eq!(fs::read(shared.path().join(MODEL)).unwrap(), b"shared");
+            assert_eq!(
+                fs::read_to_string(shared.path().join(CONFIG)).unwrap(),
+                GRAMMAR
+            );
+        }
     }
     #[test]
     fn fuzzy_roundtrip_keeps_existing_rules() {
