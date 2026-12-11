@@ -1235,6 +1235,8 @@ struct UpdateInfo {
     can_install: bool,
     /// 待安装的输入法版本，一键更新时原样回传给 install_ime_update。
     ime_version: Option<String>,
+    /// IBus publishes under two tag prefixes. Preserve the selected release for installation.
+    ime_tag: Option<String>,
     /// 助手自身可自更新到的版本（Windows：下载便携 exe 原地自替换），
     /// 回传给 self_update。
     companion_version: Option<String>,
@@ -1279,6 +1281,30 @@ fn update_check_failure(bundled: Option<UpdateInfo>, text: String) -> UpdateInfo
 mod shared_update_tests {
     use super::*;
     #[test]
+    fn ibus_update_and_install_resolve_published_tags() {
+        for (tags, expected) in [
+            (vec!["lin-v0.1.9"], "lin-v0.1.9"),
+            (vec!["ibus-v0.1.10"], "ibus-v0.1.10"),
+            (vec!["ibus-v0.1.10", "lin-v0.1.9"], "ibus-v0.1.10"),
+            (vec!["lin-v0.1.11", "ibus-v0.1.10"], "lin-v0.1.11"),
+            (vec!["ibus-v0.1.10", "lin-v0.1.10"], "ibus-v0.1.10"),
+        ] {
+            let releases: Vec<_> = tags
+                .into_iter()
+                .map(|t| UpdateRelease {
+                    tag_name: t.into(),
+                    html_url: format!("/tag/{t}"),
+                    draft: false,
+                    prerelease: false,
+                })
+                .collect();
+            let (latest, version) = latest_release(&releases, IBUS_PREFIXES, None).unwrap();
+            assert_eq!(latest.html_url, format!("/tag/{expected}"));
+            let (install, _) = latest_release(&releases, IBUS_PREFIXES, Some(version)).unwrap();
+            assert_eq!(install.tag_name, expected);
+        }
+    }
+    #[test]
     fn common_lookup_failure_keeps_valid_package_update() {
         let info = update_check_failure(
             Some(UpdateInfo {
@@ -1297,6 +1323,49 @@ mod shared_update_tests {
     }
 }
 
+#[derive(Deserialize)]
+struct UpdateRelease {
+    tag_name: String,
+    html_url: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
+}
+
+const IBUS_PREFIXES: &[&str] = &["ibus-v", "lin-v"];
+
+fn latest_release<'a>(
+    releases: &'a [UpdateRelease],
+    prefixes: &[&str],
+    requested: Option<&str>,
+) -> Option<(&'a UpdateRelease, &'a str)> {
+    releases
+        .iter()
+        .filter(|r| !r.draft && !r.prerelease)
+        .filter_map(|r| {
+            let (rank, version) = prefixes
+                .iter()
+                .enumerate()
+                .find_map(|(i, prefix)| r.tag_name.strip_prefix(prefix).map(|v| (i, v)))?;
+            if requested.is_some_and(|v| v != version) {
+                return None;
+            }
+            let numbers = if prefixes == IBUS_PREFIXES {
+                let parsed = semver::Version::parse(version).ok()?;
+                if !parsed.pre.is_empty() {
+                    return None;
+                }
+                vec![parsed.major, parsed.minor, parsed.patch]
+            } else {
+                normalize_version(version)
+            };
+            Some(((numbers, std::cmp::Reverse(rank)), (r, version)))
+        })
+        .max_by(|a, b| a.0.cmp(&b.0))
+        .map(|(_, release)| release)
+}
+
 #[tauri::command]
 async fn check_update() -> UpdateInfo {
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -1311,33 +1380,13 @@ async fn check_update() -> UpdateInfo {
     };
     #[cfg(not(all(unix, not(target_os = "macos"))))]
     let bundled_update: Option<UpdateInfo> = None;
-    #[derive(Deserialize)]
-    struct Release {
-        tag_name: String,
-        html_url: String,
-        #[serde(default)]
-        draft: bool,
-        #[serde(default)]
-        prerelease: bool,
-    }
     let client = match update_network::client() {
         Ok(client) => client,
         Err(error) => return update_check_failure(bundled_update, error),
     };
-    let releases: Vec<Release> = match update_network::releases(&client).await {
+    let releases: Vec<UpdateRelease> = match update_network::releases(&client).await {
         Ok(releases) => releases,
         Err(error) => return update_check_failure(bundled_update, error),
-    };
-    let latest_for = |prefix: &str| {
-        releases
-            .iter()
-            .filter(|r| !r.draft && !r.prerelease)
-            .filter_map(|r| {
-                r.tag_name
-                    .strip_prefix(prefix)
-                    .map(|v| (normalize_version(v), v.to_string(), r.html_url.clone()))
-            })
-            .max_by(|a, b| a.0.cmp(&b.0))
     };
     let mut lines = Vec::new();
     let mut update_url: Option<String> = None;
@@ -1346,12 +1395,12 @@ async fn check_update() -> UpdateInfo {
     let current_str = env!("CARGO_PKG_VERSION");
     let current = normalize_version(current_str);
     let mut companion_version: Option<String> = None;
-    match latest_for("companion-v") {
-        Some((ver, ver_str, _)) if ver > current => {
+    match latest_release(&releases, &["companion-v"], None) {
+        Some((_, ver_str)) if normalize_version(ver_str) > current => {
             // Windows replaces the executable; Unix activates a verified user-owned bundle.
             if cfg!(target_os = "windows") || cfg!(unix) && user_update_supported() {
                 lines.push(format!("助手：发现新版本 {ver_str}（当前 {current_str}）"));
-                companion_version = Some(ver_str);
+                companion_version = Some(ver_str.to_owned());
             } else {
                 lines.push(format!(
                     "助手：{current_str}（已发布 {ver_str}，随下次输入法更新一起送达）"
@@ -1370,13 +1419,17 @@ async fn check_update() -> UpdateInfo {
 
     // 本机输入法（三端都有版本探测渠道了）
     let mut can_install = false;
+    let mut ime_tag = None;
     let mut ime_version: Option<String> = None;
-    if let Some(tag_prefix) = ime_tag_prefix() {
+    {
+        let prefixes = ime_tag_prefixes();
         match installed_ime_version() {
-            Some(installed) => match latest_for(tag_prefix) {
-                Some((ver, ver_str, url)) if ver > normalize_version(&installed) => {
+            Some(installed) => match latest_release(&releases, prefixes, None) {
+                Some((release, ver_str))
+                    if normalize_version(ver_str) > normalize_version(&installed) =>
+                {
                     lines.push(format!("输入法：发现新版本 {ver_str}（当前 {installed}）"));
-                    update_url.get_or_insert(url);
+                    update_url = Some(release.html_url.clone());
                     #[cfg(target_os = "macos")]
                     {
                         can_install = std::path::Path::new(MAC_IME).is_file();
@@ -1385,7 +1438,10 @@ async fn check_update() -> UpdateInfo {
                     {
                         can_install = true;
                     }
-                    ime_version = Some(ver_str);
+                    if prefixes == IBUS_PREFIXES {
+                        ime_tag = Some(release.tag_name.clone());
+                    }
+                    ime_version = Some(ver_str.to_owned());
                 }
                 Some(_) => lines.push(format!("输入法：已是最新（{installed}）")),
                 None => lines.push("输入法：远端暂无本平台的发布".into()),
@@ -1400,6 +1456,7 @@ async fn check_update() -> UpdateInfo {
         url: update_url,
         can_install,
         ime_version,
+        ime_tag,
         companion_version,
     }
 }
@@ -1601,18 +1658,18 @@ const IBUS_VERSIONS: [&str; 2] = ["/usr/share/qiwo/VERSION", "/usr/local/share/q
 #[cfg(target_os = "macos")]
 const MAC_IME: &str = "/Library/Input Methods/Qiwo.app/Contents/MacOS/Qiwo";
 
-fn ime_tag_prefix() -> Option<&'static str> {
+fn ime_tag_prefixes() -> &'static [&'static str] {
     #[cfg(target_os = "windows")]
     {
-        Some("win-v")
+        &["win-v"]
     }
     #[cfg(target_os = "macos")]
     {
-        Some("mac-v")
+        &["mac-v"]
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        Some("lin-v")
+        IBUS_PREFIXES
     }
 }
 
@@ -1761,8 +1818,25 @@ async fn install_ime_update_impl(version: &str) -> Result<String, String> {
         assets: Vec<Asset>,
     }
 
-    let tag = format!("lin-v{version}");
     let client = update_network::client()?;
+    let input = version;
+    let tag;
+    let version;
+    if let Some(v) = IBUS_PREFIXES
+        .iter()
+        .find_map(|prefix| input.strip_prefix(prefix))
+    {
+        semver::Version::parse(v).map_err(|e| e.to_string())?;
+        tag = input.to_owned();
+        version = v;
+    } else {
+        // Older callers pass only the version.
+        let releases: Vec<UpdateRelease> = update_network::releases(&client).await?;
+        let (release, _) = latest_release(&releases, IBUS_PREFIXES, Some(input))
+            .ok_or_else(|| format!("找不到 IBus {input} 的正式发布"))?;
+        tag = release.tag_name.clone();
+        version = input;
+    }
     let rel: Release = update_network::release(&client, &tag).await?;
 
     let asset = rel

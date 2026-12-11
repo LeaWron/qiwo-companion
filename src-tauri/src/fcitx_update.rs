@@ -56,6 +56,7 @@ pub fn check() -> UpdateInfo {
             url: value["url"].as_str().map(String::from),
             can_install: value["canInstall"].as_bool().unwrap_or(false),
             ime_version: value["imeVersion"].as_str().map(String::from),
+            ime_tag: None,
             companion_version: None,
         },
         Err(text) => UpdateInfo {

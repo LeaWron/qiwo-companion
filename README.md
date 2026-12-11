@@ -46,7 +46,7 @@ macOS／Linux 安装到用户数据目录 `qiwo/assistant-updates`，无须提�
 - ✅ WebDAV 同步配置页 + 手动 同步/推送/拉取（qiwo-sync 引擎直连）
 - ✅ 同步内容只读盘点：设备 ID 分组、文件搜索与筛选、本机/云端占用和残留提示
 - ✅ 触发前端重新部署（Windows 调 `QiwoDeployer /deploy`、macOS 调 `Qiwo --reload`、Linux `ibus restart`）
-- ✅ 更新检查：同时查助手（`companion-v*`）与本机输入法（`win-v*` / `mac-v*` / `lin-v*`）
+- ✅ 更新检查：同时查助手（`companion-v*`）与本机输入法（`win-v*` / `mac-v*` / `ibus-v*`，兼容历史 `lin-v*`）
 - ✅ **Linux 一键更新输入法**：下载 tarball → 解包 → `pkexec` 提权跑 `install.sh` → 重启 ibus，
   全程图形授权，不需要终端
 - ⬜ 方案/词库管理（消费 qiwo-rime-data）
