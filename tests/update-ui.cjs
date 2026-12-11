@@ -99,3 +99,31 @@ async function scenario({ ok, restartRequired }) {
   await new Promise(setImmediate);
   assert.match(nodes.get('status').textContent, /恢复失败.*备份/);
 })().catch(error => { console.error(error); process.exitCode = 1; });
+
+// The macOS installer delegates to Sparkle and does not poll the Linux helper.
+(async () => {
+  const nodes = new Map([...html.matchAll(/id="([^"]+)"/g)].map(m => [m[1], new Node()]));
+  const calls = [];
+  const invoke = async (name, args) => {
+    calls.push(name);
+    if (name === 'frontend_info') return {frontend: 'platform-default', imeVersion: '0.1.7'};
+    if (name === 'load_config') return {};
+    if (name === 'startup_action') return '';
+    if (name === 'check_update') return {ok: true, canInstall: true, imeVersion: '0.1.8'};
+    if (name === 'install_ime_update') {
+      assert.equal(args.version, '0.1.8');
+      assert.match(nodes.get('status').textContent, /正在启动输入法更新程序/);
+      return {ok: true, text: '已唤起齐我输入法更新窗口，请按弹窗提示完成升级'};
+    }
+    throw Error('Unexpected command: ' + name);
+  };
+  const context = vm.createContext({window: {__TAURI__: {core: {invoke}}},
+    document: {getElementById: id => nodes.get(id), querySelector: () => new Node(),
+      createElement: () => new Node(), createTextNode: text => ({textContent: text})}, setInterval() {}});
+  vm.runInContext(html.match(/<script>([\s\S]*?)<\/script>/)[1], context);
+  await new Promise(setImmediate);
+  await nodes.get('checkUpdate').onclick();
+  await nodes.get('status').children.find(n => n.textContent === '更新输入法').onclick();
+  assert.match(nodes.get('status').textContent, /已唤起.*更新窗口/);
+  assert(!calls.includes('fcitx_update_status') && !calls.includes('restart_fcitx_assistant'));
+})().catch(error => { console.error(error); process.exitCode = 1; });

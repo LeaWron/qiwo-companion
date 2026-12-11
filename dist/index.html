@@ -590,8 +590,8 @@ async function runUpdateCheck() {
         $("previewCleanup").disabled = $("executeCleanup").disabled = true;
         let restarting = false;
         let accepted = false;
-        setStatus("正在下载输入法 " + info.imeVersion + (fcitx
-          ? "…校验后会备份词库并请求系统授权。" : "…下载完成后会弹出安装/授权提示。"));
+        setStatus(fcitx ? "正在下载输入法 " + info.imeVersion + "…校验后会备份词库并请求系统授权。"
+          : "正在启动输入法更新程序…");
         try {
           const r = await invoke("install_ime_update", { version: info.imeVersion });
           accepted = r.ok && !r.awaitingConfirmation;

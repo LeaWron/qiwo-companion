@@ -2,12 +2,10 @@
 use super::{UiSummary, UpdateInfo};
 use serde_json::Value;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::OnceLock;
 
-const HELPER: &str = "/usr/bin/qiwo-fcitx5-update";
+pub(super) const HELPER: &str = "/usr/bin/qiwo-fcitx5-update";
 const LAUNCHER: &str = "/usr/bin/qiwo-fcitx5-assistant";
 static UPDATING: AtomicBool = AtomicBool::new(false);
 
@@ -16,14 +14,13 @@ pub fn in_progress() -> bool {
 }
 
 pub fn installed_context() -> bool {
-    static INSTALLED: OnceLock<bool> = OnceLock::new();
-    *INSTALLED.get_or_init(|| {
-        (std::env::current_exe().ok().as_deref()
-            == Some(Path::new("/usr/lib/qiwo-fcitx5/qiwo-companion"))
-            || super::user_update::current_managed())
-            && std::fs::symlink_metadata(HELPER)
-                .is_ok_and(|m| m.is_file() && m.uid() == 0 && m.permissions().mode() & 0o022 == 0)
-    })
+    static MANAGED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let helper = std::fs::symlink_metadata(HELPER).ok();
+    super::fcitx_install::system_install(
+        std::env::current_exe().ok().as_deref(),
+        *MANAGED.get_or_init(super::user_update::current_managed),
+        helper.map(|m| (m.is_file(), m.uid(), m.permissions().mode())),
+    )
 }
 
 fn invoke(args: &[&str]) -> Result<Value, String> {

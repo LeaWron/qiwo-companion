@@ -14,6 +14,8 @@ mod ai_fallback;
 mod cleanup;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod fcitx;
+#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+mod fcitx_install;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod fcitx_update;
 mod native_management;
@@ -38,6 +40,12 @@ fn select_frontend(args: &[String]) -> Result<bool, &'static str> {
         .filter(|(_, a)| a.starts_with("--frontend"))
         .collect();
     if selectors.is_empty() {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        return Ok(fcitx_install::infer_frontend(
+            fcitx_update::installed_context(),
+            IBUS_VERSIONS.map(std::path::Path::new),
+        ));
+        #[cfg(not(all(unix, not(target_os = "macos"))))]
         return Ok(false);
     }
     if selectors.len() == 1
@@ -1223,9 +1231,7 @@ struct UpdateInfo {
     ok: bool,
     text: String,
     url: Option<String>,
-    /// 能否在助手里一键装完。目前只有 Linux 为真：win/mac 的输入法本体自带
-    /// WinSparkle/Sparkle，托盘那条「检查更新」已经是一键的，助手再实现一遍
-    /// 只会变成第二套更新器。
+    /// 本机输入法的更新入口可用。
     can_install: bool,
     /// 待安装的输入法版本，一键更新时原样回传给 install_ime_update。
     ime_version: Option<String>,
@@ -1371,10 +1377,14 @@ async fn check_update() -> UpdateInfo {
                 Some((ver, ver_str, url)) if ver > normalize_version(&installed) => {
                     lines.push(format!("输入法：发现新版本 {ver_str}（当前 {installed}）"));
                     update_url.get_or_insert(url);
-                    can_install = cfg!(any(
-                        target_os = "windows",
-                        all(unix, not(target_os = "macos"))
-                    ));
+                    #[cfg(target_os = "macos")]
+                    {
+                        can_install = std::path::Path::new(MAC_IME).is_file();
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        can_install = true;
+                    }
                     ime_version = Some(ver_str);
                 }
                 Some(_) => lines.push(format!("输入法：已是最新（{installed}）")),
@@ -1585,6 +1595,12 @@ fn cleanup_old_self() {
     }
 }
 
+#[cfg(all(unix, not(target_os = "macos")))]
+const IBUS_VERSIONS: [&str; 2] = ["/usr/share/qiwo/VERSION", "/usr/local/share/qiwo/VERSION"];
+
+#[cfg(target_os = "macos")]
+const MAC_IME: &str = "/Library/Input Methods/Qiwo.app/Contents/MacOS/Qiwo";
+
 fn ime_tag_prefix() -> Option<&'static str> {
     #[cfg(target_os = "windows")]
     {
@@ -1642,7 +1658,7 @@ fn installed_ime_version() -> Option<String> {
     //
     // 顺带一提：在装这个文件之前，引擎编进去的版本一直是上游 ibus-rime 的
     // 2.0.0，就算读到了也会得出「本地比 lin-v0.1.0 新」。
-    for path in ["/usr/share/qiwo/VERSION", "/usr/local/share/qiwo/VERSION"] {
+    for path in IBUS_VERSIONS {
         if let Ok(text) = std::fs::read_to_string(path) {
             let v = text.trim();
             if !v.is_empty() {
@@ -1654,13 +1670,6 @@ fn installed_ime_version() -> Option<String> {
 }
 
 /// 一键安装输入法更新。
-///
-/// 只有 Linux 真正走这条路：win/mac 的输入法自带 WinSparkle/Sparkle，托盘里
-/// 那条「检查更新」本来就是一键下载安装的，助手不该再造第二套。
-///
-/// Linux 的路径是「下载 tarball → 解包 → pkexec 跑包内 install.sh」。用
-/// pkexec 而不是 sudo，是因为它由 polkit 弹图形授权框——用户全程不碰终端，
-/// 这正是这个功能存在的意义。
 #[tauri::command]
 async fn install_ime_update(version: String) -> UiSummary {
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -1677,7 +1686,18 @@ async fn install_ime_update(version: String) -> UiSummary {
 
 #[cfg(target_os = "macos")]
 async fn install_ime_update_impl(_version: &str) -> Result<String, String> {
-    Err("本平台的输入法自带更新器：请在输入法托盘菜单里点「检查更新」".into())
+    let fallback = "也可在输入法菜单栏托盘点「检查更新」";
+    if !std::path::Path::new(MAC_IME).is_file() {
+        return Err(format!("未找到齐我输入法程序，{fallback}"));
+    }
+    let status = std::process::Command::new(MAC_IME)
+        .arg("--check-updates")
+        .status()
+        .map_err(|error| format!("无法启动齐我输入法更新器（{error}），{fallback}"))?;
+    if !status.success() {
+        return Err(format!("齐我输入法更新器退出异常（{status}），{fallback}"));
+    }
+    Ok("已唤起齐我输入法更新窗口，请按弹窗提示完成升级".into())
 }
 
 /// Windows：下载对应 tag 的安装包并启动（NSIS 自行请求 UAC；升级免重启），
@@ -1878,8 +1898,15 @@ fn main() {
         println!("{}", env!("CARGO_PKG_VERSION"));
         return;
     }
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
     user_update::delegate();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if fcitx_install::packaged(std::env::current_exe().ok().as_deref())
+        || user_update::current_managed()
+        || !std::path::Path::new(fcitx_update::HELPER).exists()
+    {
+        user_update::delegate();
+    }
     let args: Vec<_> = std::env::args().collect();
     match select_frontend(&args) {
         Ok(fcitx) => {
