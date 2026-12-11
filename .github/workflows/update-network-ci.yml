@@ -32,6 +32,12 @@ jobs:
           $openssl = "$env:ProgramFiles\Git\usr\bin\openssl.exe"
           if (!(Test-Path $openssl)) { throw "Git OpenSSL fixture server missing" }
           "QIWO_TEST_OPENSSL=$openssl" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: DPAPI and installer input regressions
+        working-directory: src-tauri
+        run: |
+          cargo +stable test --locked dpapi
+          cargo +stable test --locked shared_update_tests
+          cargo +stable test --locked native_management::tests
       - name: Windows direct proxy redirect interruption and rollback regression
         working-directory: src-tauri
         run: cargo +stable test --locked update_network::tests -- --nocapture --test-threads=1 --skip windows_native_roots_work_and_certificate_validation_stays_enabled

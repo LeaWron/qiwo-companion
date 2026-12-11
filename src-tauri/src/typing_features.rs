@@ -1,3 +1,4 @@
+use super::blocking;
 use super::update_network::{self as net, AssetDigest};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -11,6 +12,7 @@ use tempfile::TempDir;
 
 const MODEL: &str = "wanxiang-lts-zh-hans.gram";
 const CONFIG: &str = "qiwo_grammar.yaml";
+const MODEL_LIMIT: u64 = 1024 * 1024 * 1024;
 const MODEL_SIZE: u64 = 383928364;
 const MODEL_HASH: &str = "9dee9f9135e46dd953cfd4d233d566d839f2447738503d6047211b2313ef8bf6";
 const MODEL_URL: &str =
@@ -51,7 +53,10 @@ fn publish(dir: &Path, staging: &Path, names: &[&str], remove: &[&str]) -> Resul
         let dest = dir.join(name);
         match fs::symlink_metadata(&dest) {
             Ok(m) if m.is_file() => {
-                fs::hard_link(dest, backups.path().join(name)).map_err(err)?;
+                let backup = backups.path().join(name);
+                fs::hard_link(&dest, &backup)
+                    .or_else(|_| fs::copy(&dest, &backup).map(|_| ()))
+                    .map_err(err)?;
             }
             Ok(_) => return Err(format!("目标不是常规文件：{name}")),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -161,7 +166,8 @@ fn model_status(dir: &Path, shared: Option<&Path>) -> Result<ModelStatus> {
 }
 #[tauri::command]
 pub async fn grammar_model_status() -> Result<ModelStatus> {
-    model_status(&directory().await?, shared_data_dir().as_deref())
+    let dir = directory().await?;
+    blocking(move || model_status(&dir, shared_data_dir().as_deref())).await
 }
 fn activate(dir: &Path, temp: &Path) -> Result<()> {
     fs::write(temp.join(CONFIG), GRAMMAR).map_err(err)?;
@@ -171,25 +177,49 @@ fn activate(dir: &Path, temp: &Path) -> Result<()> {
 pub async fn grammar_model_install_online(mirror_prefix: Option<String>) -> Result<()> {
     let _lock = lock()?;
     let dir = directory().await?;
-    let prefix = mirror_prefix.unwrap_or_default();
-    let url = if prefix.trim().is_empty() {
-        MODEL_URL.into()
-    } else {
-        if !prefix.starts_with("https://") {
-            return Err("镜像前缀须使用 HTTPS".into());
-        }
-        format!("{}/{MODEL_URL}", prefix.trim_end_matches('/'))
-    };
-    install_model(
-        &dir,
-        &net::client()?,
-        &url,
-        &AssetDigest {
-            size: MODEL_SIZE,
-            sha256: MODEL_HASH.into(),
-        },
+    let client = net::client()?;
+    #[derive(Deserialize)]
+    struct Manifest {
+        schema: u32,
+        models: Vec<Model>,
+    }
+    #[derive(Deserialize)]
+    struct Model {
+        id: String,
+        filename: String,
+        url: String,
+        #[serde(flatten)]
+        digest: AssetDigest,
+    }
+    let model = net::json::<Manifest>(
+        &client,
+        "https://raw.githubusercontent.com/LeaWron/qiwo-releases/main/updates/grammar-models.json",
     )
-    .await?;
+    .await
+    .ok()
+    .filter(|m| m.schema == 1)
+    .and_then(|m| {
+        m.models.into_iter().find(|m| {
+            m.id == "wanxiang-lts-zh-hans"
+                && m.filename == MODEL
+                && super::https_url(&m.url).is_ok()
+                && m.digest.validate(MODEL_LIMIT).is_ok()
+        })
+    });
+    let (mut url, digest) = model.map(|m| (m.url, m.digest)).unwrap_or_else(|| {
+        (
+            MODEL_URL.into(),
+            AssetDigest {
+                size: MODEL_SIZE,
+                sha256: MODEL_HASH.into(),
+            },
+        )
+    });
+    if let Some(prefix) = mirror_prefix.filter(|s| !s.trim().is_empty()) {
+        super::https_url(&prefix)?;
+        url = format!("{}/{url}", prefix.trim_end_matches('/'));
+    }
+    install_model(&dir, &client, &url, &digest).await?;
     deploy().await
 }
 async fn install_model(
@@ -198,9 +228,11 @@ async fn install_model(
     url: &str,
     digest: &AssetDigest,
 ) -> Result<()> {
-    let temp = stage(dir)?;
-    net::download_with_limit(client, url, &temp.path().join(MODEL), digest, MODEL_SIZE).await?;
-    activate(dir, temp.path())
+    let dir = dir.to_owned();
+    let parent = dir.clone();
+    let temp = blocking(move || stage(&parent)).await?;
+    net::download_with_limit(client, url, &temp.path().join(MODEL), digest, MODEL_LIMIT).await?;
+    blocking(move || activate(&dir, temp.path())).await
 }
 fn import(dir: &Path, path: &Path, expected: Option<&str>) -> Result<()> {
     if path.extension().and_then(|x| x.to_str()) != Some("gram") {
@@ -257,12 +289,12 @@ fn uninstall_model(dir: &Path, shared: Option<&Path>) -> Result<()> {
 pub async fn grammar_model_uninstall() -> Result<()> {
     let _lock = lock()?;
     let dir = directory().await?;
-    uninstall_model(&dir, shared_data_dir().as_deref())?;
+    blocking(move || uninstall_model(&dir, shared_data_dir().as_deref())).await?;
     deploy().await
 }
 
 const CUSTOM: &str = "rime_frost.custom.yaml";
-const FUZZY: &str = "qiwo_fuzzy.yaml";
+const FUZZY: &str = "qiwo_fuzzy_enabled.yaml";
 const RULES: [[&str; 2]; 6] = [
     ["derive/^([zcs])h/$1/", "derive/^([zcs])([^h])/$1h$2/"],
     ["derive/an$/ang/", "derive/ang$/an/"],
@@ -277,12 +309,13 @@ fn reference(i: usize, j: usize) -> Yaml {
     item["__include"] = format!("qiwo_fuzzy:/group{i}_{j}").into();
     item
 }
-fn custom(dir: &Path) -> Result<Yaml> {
-    serde_yaml::from_slice(&optional(&dir.join(CUSTOM))?.unwrap_or_default()).map_err(err)
-}
 const ALGEBRA_KEYS: [&str; 2] = ["speller/algebra", "speller/algebra/+"];
 fn fuzzy(dir: &Path) -> Result<[bool; 6]> {
-    let yaml = custom(dir)?;
+    let bytes = match optional(&dir.join(FUZZY))? {
+        Some(bytes) => bytes,
+        None => optional(&dir.join(CUSTOM))?.unwrap_or_default(),
+    };
+    let yaml: Yaml = serde_yaml::from_slice(&bytes).map_err(err)?;
     Ok(std::array::from_fn(|i| {
         RULES[i].iter().enumerate().all(|(j, rule)| {
             ALGEBRA_KEYS
@@ -295,52 +328,181 @@ fn fuzzy(dir: &Path) -> Result<[bool; 6]> {
         })
     }))
 }
+// The syntax tree supplies byte offsets only. Always copy user-authored YAML verbatim.
+fn collection(node: tree_sitter::Node<'_>) -> Option<tree_sitter::Node<'_>> {
+    let mut cursor = node.walk();
+    let result = node.named_children(&mut cursor).find(|child| {
+        matches!(
+            child.kind(),
+            "flow_mapping" | "block_mapping" | "flow_sequence" | "block_sequence"
+        )
+    });
+    result
+}
+
+fn mapping_child<'a>(
+    mapping: tree_sitter::Node<'a>,
+    source: &str,
+    key: &str,
+) -> Option<tree_sitter::Node<'a>> {
+    let mut cursor = mapping.walk();
+    let result = mapping.named_children(&mut cursor).find_map(|pair| {
+        let name = pair.child_by_field_name("key")?;
+        let name: String = serde_yaml::from_str(&source[name.byte_range()]).ok()?;
+        if name != key {
+            return None;
+        }
+        collection(pair.child_by_field_name("value")?)
+    });
+    result
+}
+
+fn legacy_rule(value: &str) -> bool {
+    match serde_yaml::from_str::<Yaml>(value) {
+        Ok(Yaml::String(s)) => RULES.iter().flatten().any(|r| *r == s),
+        Ok(Yaml::Mapping(m)) if m.len() == 1 => m
+            .get("__include")
+            .and_then(Yaml::as_str)
+            .is_some_and(|s| s.starts_with("qiwo_fuzzy:")),
+        _ => false,
+    }
+}
+
+fn remove_rule_item(
+    source: &str,
+    item: tree_sitter::Node,
+    edits: &mut Vec<std::ops::Range<usize>>,
+) {
+    let raw = &source[item.byte_range()];
+    let block = item.kind() == "block_sequence_item";
+    let value = if block {
+        raw.strip_prefix('-').unwrap_or(raw).trim_start()
+    } else {
+        raw
+    };
+    if !legacy_rule(value) {
+        return;
+    }
+    // Old entries are single-line scalars or include mappings. Keep every
+    // blank line and comment even if the mapping was split across lines.
+    let mut start = item.start_byte();
+    for part in raw.split_inclusive('\n') {
+        let body = part.trim_end_matches(['\r', '\n']);
+        let comment = body.match_indices('#').find(|(offset, _)| {
+            let pos = start + offset;
+            item.descendant_for_byte_range(pos, pos + 1)
+                .is_some_and(|n| n.kind() == "comment")
+        });
+        let code = comment.map_or(body, |(offset, _)| body[..offset].trim_end());
+        if !code.trim().is_empty() {
+            let end = start + code.len();
+            let bol = source[..start].rfind('\n').map_or(0, |i| i + 1);
+            let eol = source[end..]
+                .find('\n')
+                .map_or(source.len(), |i| end + i + 1);
+            if source[bol..start].trim().is_empty() && source[end..eol].trim().is_empty() {
+                edits.push(bol..eol);
+            } else {
+                edits.push(start..end);
+            }
+        }
+        start += part.len();
+    }
+    if !block {
+        let mut next = item.next_sibling();
+        while next.is_some_and(|n| n.kind() == "comment") {
+            next = next.and_then(|n| n.next_sibling());
+        }
+        if let Some(comma) = next.filter(|n| n.kind() == ",") {
+            edits.push(comma.byte_range());
+        }
+    }
+}
+
+fn remove_legacy_rules(source: &str) -> Result<Option<String>> {
+    if !source.contains("qiwo_fuzzy:") && !RULES.iter().flatten().any(|r| source.contains(r)) {
+        return Ok(None);
+    }
+    let mut parser = tree_sitter::Parser::new();
+    parser
+        .set_language(&tree_sitter_yaml::LANGUAGE.into())
+        .map_err(err)?;
+    let tree = parser.parse(source, None).ok_or("无法读取自定义补丁")?;
+    let root = tree.root_node();
+    if root.has_error() {
+        return Err("自定义补丁 YAML 无效".into());
+    }
+    let mut docs = root.walk();
+    let mut edits = Vec::new();
+    for doc in root
+        .named_children(&mut docs)
+        .filter(|n| n.kind() == "document")
+    {
+        let mut nodes = doc.walk();
+        let Some(patch) = doc
+            .named_children(&mut nodes)
+            .find_map(collection)
+            .and_then(|mapping| mapping_child(mapping, source, "patch"))
+        else {
+            continue;
+        };
+        for key in ALGEBRA_KEYS {
+            let Some(seq) = mapping_child(patch, source, key) else {
+                continue;
+            };
+            if !matches!(seq.kind(), "block_sequence" | "flow_sequence") {
+                continue;
+            }
+            let mut items = seq.walk();
+            for item in seq.named_children(&mut items) {
+                remove_rule_item(source, item, &mut edits);
+            }
+        }
+    }
+    if edits.is_empty() {
+        return Ok(None);
+    }
+    edits.sort_unstable_by_key(|r| r.start);
+    let mut cleaned = source.to_owned();
+    for range in edits.into_iter().rev() {
+        cleaned.replace_range(range, "");
+    }
+    Ok(Some(cleaned))
+}
+
 fn save_fuzzy(dir: &Path, options: [bool; 6]) -> Result<()> {
     let temp = stage(dir)?;
-    let mut yaml = custom(dir)?;
-    if !(yaml.is_null() || yaml.is_mapping())
-        || !(yaml["patch"].is_null() || yaml["patch"].is_mapping())
-    {
-        return Err("无法合并自定义补丁".into());
-    }
-    for key in ALGEBRA_KEYS {
-        if let Some(list) = yaml["patch"].get_mut(key).and_then(Yaml::as_sequence_mut) {
-            list.retain(|v| {
-                !v["__include"]
-                    .as_str()
-                    .is_some_and(|s| s.starts_with("qiwo_fuzzy:"))
-                    && !RULES.iter().flatten().any(|rule| v.as_str() == Some(*rule))
-            });
+    let mut names = vec![FUZZY];
+    if let Some(bytes) = optional(&dir.join(CUSTOM))? {
+        if let Some(cleaned) = remove_legacy_rules(std::str::from_utf8(&bytes).map_err(err)?)? {
+            fs::write(temp.path().join(CUSTOM), cleaned).map_err(err)?;
+            names.push(CUSTOM);
         }
     }
-    let value = &mut yaml["patch"]["speller/algebra/+"];
-    if value.is_null() {
-        *value = Yaml::Sequence(vec![]);
+    if !options.contains(&true) {
+        return publish(dir, temp.path(), &names, &[FUZZY]);
     }
-    let list = value
-        .as_sequence_mut()
-        .ok_or("自定义 algebra 追加项不是列表")?;
+    let mut patch = String::from("patch:\n  \"speller/algebra/+\":\n");
     for (pair, enabled) in RULES.iter().zip(options) {
         if enabled {
-            list.extend(pair.iter().map(|rule| Yaml::from(*rule)));
+            for rule in pair {
+                patch.push_str(&format!("    - {rule}\n"));
+            }
         }
     }
-    fs::write(
-        temp.path().join(CUSTOM),
-        serde_yaml::to_string(&yaml).map_err(err)?,
-    )
-    .map_err(err)?;
-    publish(dir, temp.path(), &[CUSTOM], &[])?;
-    publish(dir, temp.path(), &[FUZZY], &[FUZZY])
+    fs::write(temp.path().join(FUZZY), patch).map_err(err)?;
+    publish(dir, temp.path(), &names, &[])
 }
 #[tauri::command]
 pub async fn fuzzy_pinyin_get() -> Result<[bool; 6]> {
-    fuzzy(&directory().await?)
+    let dir = directory().await?;
+    blocking(move || fuzzy(&dir)).await
 }
 #[tauri::command]
 pub async fn fuzzy_pinyin_set(options: [bool; 6]) -> Result<()> {
     let _lock = lock()?;
-    save_fuzzy(&directory().await?, options)?;
+    let dir = directory().await?;
+    blocking(move || save_fuzzy(&dir, options)).await?;
     deploy().await
 }
 const HOT_FILES: [&str; 5] = [
@@ -453,10 +615,14 @@ fn unpack(dir: &Path, bytes: &[u8], expected: &str) -> Result<()> {
 }
 #[tauri::command]
 pub async fn hotwords_status() -> Result<HotStatus> {
-    match optional(&directory().await?.join("hotwords/qiwo-package.json"))? {
-        Some(data) => serde_json::from_slice(&data).map_err(err),
-        None => Ok(HotStatus::default()),
-    }
+    let dir = directory().await?;
+    blocking(
+        move || match optional(&dir.join("hotwords/qiwo-package.json"))? {
+            Some(data) => serde_json::from_slice(&data).map_err(err),
+            None => Ok(HotStatus::default()),
+        },
+    )
+    .await
 }
 #[derive(Serialize)]
 pub struct Offer {
@@ -467,33 +633,63 @@ pub struct Offer {
 #[tauri::command]
 pub async fn hotwords_check_update() -> Result<Option<Offer>> {
     let releases: Vec<serde_json::Value> = net::releases(&net::client()?).await?;
+    select_hotwords(&releases)
+}
+
+fn select_hotwords(releases: &[serde_json::Value]) -> Result<Option<Offer>> {
+    fn numbers(version: &str) -> Option<Vec<u64>> {
+        version.split('.').map(|n| n.parse().ok()).collect()
+    }
+    let mut best = None;
     for release in releases {
         if release["draft"] == true || release["prerelease"] == true {
             continue;
         }
         for asset in release["assets"].as_array().into_iter().flatten() {
-            if let Some(version) = asset["name"]
+            let Some(version) = asset["name"]
                 .as_str()
-                .and_then(|n| n.strip_prefix("qiwo-hotwords-"))
-                .and_then(|n| n.strip_suffix(".tar.gz"))
+                .and_then(|s| s.strip_prefix("qiwo-hotwords-"))
+                .and_then(|s| s.strip_suffix(".tar.gz"))
+            else {
+                continue;
+            };
+            let content_id = version.len() == 16 && version.bytes().all(|b| b.is_ascii_hexdigit());
+            // The package builder uses a content ID; only its release metadata is ordered.
+            let release_version = release["tag_name"]
+                .as_str()
+                .and_then(|s| s.rsplit_once("-v"))
+                .and_then(|(_, v)| numbers(v));
+            let parts = if content_id {
+                release_version
+            } else {
+                numbers(version).or(release_version)
+            };
+            let rank = (parts, release["published_at"].as_str().unwrap_or_default());
+            if best
+                .as_ref()
+                .is_none_or(|(previous, _, _)| rank > *previous)
             {
-                let digest = net::asset_digest(
-                    asset["size"].as_u64().unwrap_or(0),
-                    asset["digest"].as_str(),
-                )?;
-                return Ok(Some(Offer {
-                    version: version.into(),
-                    url: asset["browser_download_url"]
-                        .as_str()
-                        .ok_or("缺少下载地址")?
-                        .into(),
-                    sha256: digest.sha256,
-                }));
+                best = Some((rank, version, asset));
             }
         }
     }
-    Ok(None)
+    let Some((_, version, asset)) = best else {
+        return Ok(None);
+    };
+    let digest = net::asset_digest(
+        asset["size"].as_u64().unwrap_or(0),
+        asset["digest"].as_str(),
+    )?;
+    Ok(Some(Offer {
+        version: version.into(),
+        url: asset["browser_download_url"]
+            .as_str()
+            .ok_or("缺少下载地址")?
+            .into(),
+        sha256: digest.sha256,
+    }))
 }
+
 #[tauri::command]
 pub async fn hotwords_update_from_archive(
     url_or_local_path: String,
@@ -516,10 +712,13 @@ pub async fn hotwords_update_from_archive(
             bytes.extend_from_slice(&chunk);
         }
     } else {
-        fs::File::open(url_or_local_path)
+        use tokio::io::AsyncReadExt;
+        tokio::fs::File::open(url_or_local_path)
+            .await
             .map_err(err)?
             .take(LIMIT + 1)
             .read_to_end(&mut bytes)
+            .await
             .map_err(err)?;
         if bytes.len() as u64 > LIMIT {
             return Err("热词包超过大小限制".into());
@@ -537,6 +736,30 @@ mod tests {
     use std::io::Write;
     fn digest(bytes: &[u8]) -> String {
         format!("{:x}", Sha256::digest(bytes))
+    }
+    #[test]
+    fn hotwords_select_numeric_versions_and_keep_content_ids() {
+        let release = |tag: &str, version: &str| {
+            serde_json::json!({"tag_name":tag, "assets":[{"name":format!("qiwo-hotwords-{version}.tar.gz"),
+            "size":1,"browser_download_url":"https://example.org/hotwords","digest":format!("sha256:{}","0".repeat(64))}]})
+        };
+        for (older, newer, expected) in [
+            (
+                release("data-v1.0.0", "1.9"),
+                release("data-v1.1.0", "1.10"),
+                "1.10",
+            ),
+            (
+                release("data-v1.9.0", "ffffffffffffffff"),
+                release("data-v1.10.0", "aaaaaaaaaaaaaaaa"),
+                "aaaaaaaaaaaaaaaa",
+            ),
+        ] {
+            assert_eq!(
+                select_hotwords(&[older, newer]).unwrap().unwrap().version,
+                expected
+            );
+        }
     }
     #[test]
     fn online_model_rejects_corruption_and_preserves_installed_files() {
@@ -619,16 +842,15 @@ mod tests {
         }
     }
     #[test]
-    fn fuzzy_roundtrip_keeps_existing_rules() {
-        for key in ["speller/algebra", "speller/algebra/+"] {
-            let dir = tempfile::tempdir().unwrap();
-            fs::write(
-                dir.path().join(CUSTOM),
-                format!(
-                    "patch:\n  menu/page_size: 9\n  {key}: [abbrev/example/, derive/example/]\n"
-                ),
-            )
-            .unwrap();
+    fn fuzzy_roundtrip_leaves_custom_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let custom = dir.path().join(CUSTOM);
+        let text = "# 我的配置\r\npatch:\r\n  other: |\r\n    - derive/en$/eng/\r\n\r\n  menu/page_size: 9";
+        for existing in [false, true] {
+            if existing {
+                fs::write(&custom, text).unwrap();
+            }
+            let before = custom.metadata().ok().and_then(|m| m.modified().ok());
             for options in [
                 [true; 6],
                 [true, false, true, false, true, false],
@@ -636,39 +858,49 @@ mod tests {
             ] {
                 save_fuzzy(dir.path(), options).unwrap();
                 assert_eq!(fuzzy(dir.path()).unwrap(), options);
-                let yaml = custom(dir.path()).unwrap();
-                assert_eq!(yaml["patch"]["menu/page_size"].as_u64(), Some(9));
-                let rules = yaml["patch"][key].as_sequence().unwrap();
-                assert_eq!(rules[0].as_str(), Some("abbrev/example/"));
-                assert_eq!(rules[1].as_str(), Some("derive/example/"));
-                let appended = yaml["patch"]["speller/algebra/+"].as_sequence().unwrap();
-                let offset = if key == "speller/algebra/+" { 2 } else { 0 };
+                assert_eq!(dir.path().join(FUZZY).exists(), options.contains(&true));
                 assert_eq!(
-                    appended.len(),
-                    offset + 2 * options.iter().filter(|x| **x).count()
+                    optional(&custom).unwrap().as_deref(),
+                    existing.then_some(text.as_bytes())
                 );
-                assert!(!dir.path().join(FUZZY).exists());
+                assert_eq!(
+                    custom.metadata().ok().and_then(|m| m.modified().ok()),
+                    before
+                );
             }
         }
-        let dir = tempfile::tempdir().unwrap();
-        save_fuzzy(dir.path(), [true; 6]).unwrap();
-        assert!(custom(dir.path()).unwrap()["patch"]["speller/algebra"].is_null());
     }
     #[test]
-    fn migrates_legacy_fuzzy_rules_to_synced_patch() {
+    fn migrates_legacy_fuzzy_rules_preserving_user_bytes() {
         let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join(CUSTOM), "patch:\n  speller/algebra/+: [{__include: 'qiwo_fuzzy:/group0_0'}, {__include: 'qiwo_fuzzy:/group0_1'}]\n").unwrap();
-        fs::write(dir.path().join(FUZZY), "group0_0: old").unwrap();
-        let options = [true, false, false, false, false, false];
-        assert_eq!(fuzzy(dir.path()).unwrap(), options);
-        save_fuzzy(dir.path(), options).unwrap();
-        assert!(!dir.path().join(FUZZY).exists());
-        let yaml = custom(dir.path()).unwrap();
-        assert!(yaml["patch"].get("speller/algebra").is_none());
+        let custom = dir.path().join(CUSTOM);
+        let prefix =
+            "# 开头\r\npatch:\r\n  menu/page_size:  9  # 保留\r\n\r\n  \"speller/algebra/+\":\r\n";
+        let suffix = "    # 尾注\r\n    - derive/user/\r\n  other:\r\n    - derive/^n/l/";
+        fs::write(&custom,format!("{prefix}    - __include: 'qiwo_fuzzy:/group0_0'\r\n    - __include: qiwo_fuzzy:/group0_1\r\n    - derive/^n/l/  # 行尾\r\n{suffix}")).unwrap();
         assert_eq!(
-            yaml["patch"]["speller/algebra/+"],
-            serde_yaml::to_value(RULES[0]).unwrap()
+            fuzzy(dir.path()).unwrap(),
+            [true, false, false, false, false, false]
         );
+        fs::write(dir.path().join(FUZZY), "patch: {}\n").unwrap();
+        assert_eq!(fuzzy(dir.path()).unwrap(), [false; 6]);
+        save_fuzzy(dir.path(), [false; 6]).unwrap();
+        assert_eq!(
+            fs::read_to_string(custom).unwrap(),
+            format!("{prefix}      # 行尾\r\n{suffix}")
+        );
+        assert_eq!(fuzzy(dir.path()).unwrap(), [false; 6]);
+    }
+    #[test]
+    fn migrates_flow_style_includes_alongside_user_rules() {
+        let before = "patch:\n  speller/algebra/+: [{__include: 'qiwo_fuzzy:/group0_0'}, derive/user/, {__include: 'qiwo_fuzzy:/group0_1'}] # note\n";
+        let after = remove_legacy_rules(before).unwrap().unwrap();
+        assert_eq!(
+            after,
+            "patch:\n  speller/algebra/+: [ derive/user/, ] # note\n"
+        );
+        let yaml: Yaml = serde_yaml::from_str(&after).unwrap();
+        assert_eq!(yaml["patch"]["speller/algebra/+"][0], "derive/user/");
     }
     fn archive(bad_manifest: bool) -> Vec<u8> {
         let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(

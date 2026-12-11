@@ -3,13 +3,14 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const html = fs.readFileSync(require('node:path').join(__dirname, '../dist/index.html'), 'utf8');
-const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+const script = fs.readFileSync(require('node:path').join(__dirname, '../dist/app.js'), 'utf8');
 
 async function scenario(frontend, disconnect = false) {
   const nodes = new Map([...html.matchAll(/id="([^"]+)"/g)].map(m => [m[1], {
     value: '', hidden: false, disabled: false, appendChild() {}, textContent: '',
   }]));
   const sub = {}, heading = {}, calls = [];
+  let visibility, delay;
   let state = 'idle', error = '', polling, holdPoll, nextStartState = 'network', deviceId = 'native-id';
   const invoke = async (name, args) => {
     calls.push([name, args]);
@@ -33,8 +34,8 @@ async function scenario(frontend, disconnect = false) {
     if (name === 'startup_action') return '';
   };
   const context = vm.createContext({ window: { __TAURI__: { core: { invoke } } },
-    document: { getElementById: id => nodes.get(id), querySelector: selector => selector === '.sub' ? sub : heading },
-    setInterval: fn => { polling = fn; } });
+    document: { addEventListener(name, fn) { if (name === 'visibilitychange') visibility = fn; }, getElementById: id => nodes.get(id), querySelector: selector => selector === '.sub' ? sub : heading },
+    clearTimeout(){},setTimeout: (fn, ms) => { polling = fn; delay = ms; } });
   vm.runInContext(script, context);
   await new Promise(setImmediate);
   const node = id => nodes.get(id);
@@ -69,11 +70,21 @@ async function scenario(frontend, disconnect = false) {
     assert.equal(node('push').hidden, false);
     assert.equal(node('push').disabled, false);
   }
+  assert.equal(delay, 5000);
+  context.document.hidden = true;
+  visibility();
+  const beforeHiddenPoll = calls.length;
+  await polling();
+  assert.equal(calls.length, beforeHiddenPoll);
+  context.document.hidden = false;
+  visibility();
+  await new Promise(setImmediate);
   await node('sync').onclick();
   const [, args] = calls.find(([name]) => name === 'run_sync');
   assert.equal(args.mode, 'sync');
   assert.equal(args.config.password, ' secret ');
   if (frontend === 'fcitx5-rime') {
+    assert.equal(delay, 600);
     assert.equal(node('status').className, '', 'accepted work must not show green success');
     state = 'succeeded'; await polling();
     assert.equal(node('status').textContent, '任务完成');

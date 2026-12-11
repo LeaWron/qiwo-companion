@@ -31,6 +31,8 @@ tempfile = "3"
 serde_yaml = "0.9"
 flate2 = "1"
 tar = "0.4"
+tree-sitter = "0.25"
+tree-sitter-yaml = "0.7"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

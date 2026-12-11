@@ -104,7 +104,7 @@ fn private_write(path: &Path, bytes: &[u8]) -> Result<()> {
     fs::create_dir_all(dir).map_err(|_| "无法创建目录")?;
     let mut f = tempfile::NamedTempFile::new_in(dir).map_err(|_| "无法创建私有文件")?;
     #[cfg(windows)]
-    {
+    if path.extension() != Some(std::ffi::OsStr::new("dll")) {
         use std::os::windows::process::CommandExt;
         let status = std::process::Command::new("icacls")
             .arg(f.path())
@@ -190,8 +190,14 @@ impl Engine {
         let mut secret = [0u8; 32];
         getrandom::fill(&mut secret).map_err(|_| "随机令牌生成失败")?;
         let token = secret.iter().map(|x| format!("{x:02x}")).collect();
-        let client = reqwest::Client::builder()
-            .no_proxy()
+        let builder = reqwest::Client::builder();
+        let url = reqwest::Url::parse(&config.base_url).map_err(|_| "Base URL 无效")?;
+        let builder = if matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")) {
+            builder.no_proxy()
+        } else {
+            builder
+        };
+        let client = builder
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_millis(config.timeout_ms))
             .build()
@@ -366,7 +372,32 @@ async fn start(config: AiFallbackConfig, dir: &Path, owner: Arc<fs::File>) -> Re
     ));
     let binary = include_bytes!(concat!(env!("OUT_DIR"), "/qiwo_ai_transport"));
     if fs::read(&native).ok().as_deref() != Some(binary) {
-        private_write(&native, binary)?;
+        #[cfg(windows)]
+        let aside = if native.exists() {
+            let temp = tempfile::Builder::new()
+                .prefix("qiwo-ai-old-")
+                .tempdir_in(dir)
+                .map_err(|_| "无法暂存旧传输组件")?;
+            fs::rename(&native, temp.path().join("transport.dll"))
+                .map_err(|_| "请退出输入法后更新传输组件")?;
+            Some(temp)
+        } else {
+            None
+        };
+        let write = private_write(&native, binary);
+        #[cfg(windows)]
+        if write.is_err() {
+            if let Some(temp) = aside {
+                if fs::rename(temp.path().join("transport.dll"), &native).is_err() {
+                    let backup = temp.keep();
+                    return Err(format!(
+                        "无法恢复传输组件，旧文件保存在 {}",
+                        backup.display()
+                    ));
+                }
+            }
+        }
+        write?;
     }
     private_write(&dir.join(STATE), &serde_json::to_vec(&state).unwrap())?;
     let app = Router::new()

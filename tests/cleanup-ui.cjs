@@ -1,6 +1,6 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const html=fs.readFileSync(require('node:path').join(__dirname,'../dist/index.html'),'utf8');
-const script=html.match(/<script>([\s\S]*?)<\/script>/)[1];
+const script=fs.readFileSync(require('node:path').join(__dirname, '../dist/app.js'), 'utf8');
 function element(tagName){return {tagName,value:'',textContent:'',children:[],hidden:false,disabled:false,checked:false,scrolls:0,scrollIntoView(){this.scrolls++;},setAttribute(k,v){this[k]=v;},appendChild(n){this.children.push(n);},replaceChildren(...n){this.children=n;}};}
 async function scenario(frontend,supported=true){
  const nodes=new Map([...html.matchAll(/id="([^"]+)"/g)].map(m=>[m[1],element()]));const node=id=>nodes.get(id),calls=[];
@@ -26,7 +26,7 @@ async function scenario(frontend,supported=true){
     return {complete:true,remoteDeleted:[path],localRemoved:[],remoteDirectoriesDeleted:['sync/old'],localDirectoriesRemoved:[],directoriesKept:['本机 sync/old/'],backupPath:'/fixture/backups/a'};
   }
  };
- const context=vm.createContext({window:{__TAURI__:{core:{invoke}}},document:{getElementById:node,querySelector:()=>element(),createElement:element},setInterval:()=>{}});
+ const context=vm.createContext({window:{__TAURI__:{core:{invoke}}},document:{addEventListener(){},getElementById:node,querySelector:()=>element(),createElement:element},clearTimeout(){},setTimeout:()=>{}});
  vm.runInContext(script,context);await new Promise(setImmediate);
  assert.equal(nodes.has('openManaged'),false);assert.equal(nodes.has('managedPanel'),false);
  assert.doesNotMatch(script,/invoke\("managed_/,'no migration bridge remains in shipped UI');

@@ -72,12 +72,19 @@ pub async fn preview_sync_cleanup(selection: Selection) -> Result<Value, String>
     Ok(json!({"id":plan.id,"plan":plan,"backupPath":backup_path}))
 }
 
+pub(super) fn valid_task_id(id: &str) -> bool {
+    id.len() == 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 #[tauri::command]
 pub async fn execute_sync_cleanup(id: String, other_sync_paused: bool) -> Result<Report, String> {
     if !other_sync_paused {
         return Err("请先暂停其他设备同步并核对清理范围".into());
     }
-    if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !valid_task_id(&id) {
         return Err("清理任务 ID 无效".into());
     }
     let _gate = super::sync_gate()
@@ -139,11 +146,7 @@ pub async fn execute_sync_cleanup(id: String, other_sync_paused: bool) -> Result
 
 #[tauri::command]
 pub async fn cancel_sync_cleanup(id: String) -> Result<bool, String> {
-    if id.len() != 64
-        || id
-            .bytes()
-            .any(|b| !b.is_ascii_digit() && !(b'a'..=b'f').contains(&b))
-    {
+    if !valid_task_id(&id) {
         return Err("清理任务 ID 无效".into());
     }
     let request = context().await?;

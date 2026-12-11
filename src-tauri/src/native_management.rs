@@ -14,15 +14,55 @@ fn command_marker(path: &Path, command: &str, wide: bool) -> bool {
     if !meta.is_file() || meta.len() > 128 * 1024 * 1024 {
         return false;
     }
-    let Ok(bytes) = fs::read(path) else {
+    use std::{
+        collections::HashMap,
+        io::Read,
+        sync::{Mutex, OnceLock},
+    };
+    type Key = (std::path::PathBuf, String, bool);
+    type Entry = (u64, std::time::SystemTime, bool);
+    static CACHE: OnceLock<Mutex<HashMap<Key, Entry>>> = OnceLock::new();
+    let Ok(modified) = meta.modified() else {
         return false;
     };
-    let marker = if wide {
+    let key = (path.to_owned(), command.to_owned(), wide);
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some((len, time, found)) = cache.lock().ok().and_then(|c| c.get(&key).copied()) {
+        if len == meta.len() && time == modified {
+            return found;
+        }
+    }
+    let marker: Vec<u8> = if wide {
         command.encode_utf16().flat_map(u16::to_le_bytes).collect()
     } else {
         command.as_bytes().to_vec()
     };
-    bytes.windows(marker.len()).any(|window| window == marker)
+    if marker.is_empty() {
+        return false;
+    }
+    let Ok(mut file) = fs::File::open(path) else {
+        return false;
+    };
+    let mut block = vec![0; 65536 + marker.len() - 1];
+    let mut carry = 0;
+    let found = loop {
+        let Ok(n) = file.read(&mut block[carry..]) else {
+            return false;
+        };
+        if n == 0 {
+            break false;
+        }
+        let end = carry + n;
+        if block[..end].windows(marker.len()).any(|w| w == marker) {
+            break true;
+        }
+        carry = end.min(marker.len() - 1);
+        block.copy_within(end - carry..end, 0);
+    };
+    if let Ok(mut c) = cache.lock() {
+        c.insert(key, (meta.len(), modified, found));
+    }
+    found
 }
 
 #[cfg(target_os = "linux")]
@@ -199,6 +239,17 @@ pub fn sync_apply_supported() -> bool {
     }
 }
 
+#[cfg(any(windows, target_os = "macos", test))]
+fn sync_command(
+    exe: Option<std::path::PathBuf>,
+) -> Result<std::process::Command, super::UiSummary> {
+    exe.map(std::process::Command::new)
+        .ok_or_else(|| super::UiSummary {
+            ok: false,
+            text: NEED_SYNC_UPDATE.into(),
+        })
+}
+
 pub fn sync_action(action: &str) -> super::UiSummary {
     if !sync_apply_supported() {
         return super::UiSummary {
@@ -236,7 +287,7 @@ pub fn sync_action(action: &str) -> super::UiSummary {
     };
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     let result = {
-        use std::process::{Command, Stdio};
+        use std::process::Stdio;
         let flags = if cfg!(target_os = "windows") {
             ["/sync", "/merge-pending", "/deploy"]
         } else {
@@ -253,7 +304,10 @@ pub fn sync_action(action: &str) -> super::UiSummary {
                 }
             }
         };
-        let mut command = Command::new(executable().unwrap());
+        let mut command = match sync_command(executable()) {
+            Ok(command) => command,
+            Err(summary) => return summary,
+        };
         command
             .arg(flag)
             .stdin(Stdio::null())
@@ -287,11 +341,7 @@ pub fn sync_action(action: &str) -> super::UiSummary {
 }
 
 pub fn execute_cleanup(id: &str) -> Result<(), String> {
-    if id.len() != 64
-        || id
-            .bytes()
-            .any(|b| !b.is_ascii_digit() && !(b'a'..=b'f').contains(&b))
-    {
+    if !super::cleanup::valid_task_id(id) {
         return Err("清理任务 ID 无效".into());
     }
     #[cfg(target_os = "linux")]
@@ -319,6 +369,23 @@ pub fn execute_cleanup(id: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn marker_at_a_block_boundary_is_found_and_cache_tracks_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("native");
+        let mut bytes = vec![0; 65536 + PROTOCOL.len() - 3];
+        bytes.extend(PROTOCOL.as_bytes());
+        fs::write(&path, bytes).unwrap();
+        assert!(command_marker(&path, PROTOCOL, false));
+        fs::write(&path, b"legacy").unwrap();
+        assert!(!command_marker(&path, PROTOCOL, false));
+    }
+    #[test]
+    fn missing_sync_executable_returns_update_message() {
+        let result = sync_command(None).unwrap_err();
+        assert!(!result.ok);
+        assert_eq!(result.text, NEED_SYNC_UPDATE);
+    }
     #[test]
     fn old_native_programs_are_rejected_before_any_unknown_command() {
         let path = std::env::temp_dir().join(format!("qiwo-native-marker-{}", std::process::id()));

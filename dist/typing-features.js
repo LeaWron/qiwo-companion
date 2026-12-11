@@ -40,7 +40,8 @@
   panel.ontoggle = () => { if (panel.open) return run(refresh); };
   function change(id, action) {
     get(id).onclick = () => run(async () => {
-      try { await action(); } finally { await refresh(); }
+      try { await action(); } catch (error) { await refresh().catch(() => {}); throw error; }
+      await refresh();
       return '已保存并部署';
     });
   }

@@ -152,7 +152,8 @@ pub struct Status {
 }
 #[tauri::command]
 pub async fn optional_dicts_list() -> Result<Vec<Status>> {
-    list(&typing::directory().await?)
+    let dir = typing::directory().await?;
+    super::blocking(move || list(&dir)).await
 }
 fn list(dir: &Path) -> Result<Vec<Status>> {
     let root = dir.join(ROOT);
@@ -548,7 +549,8 @@ async fn apply(
     }
     let _lock = typing::lock()?;
     let dir = typing::directory().await?;
-    let stage = typing::stage(&dir)?;
+    let parent = dir.clone();
+    let stage = super::blocking(move || typing::stage(&parent)).await?;
     let mut changes = Vec::new();
     for id in ids {
         let p = pack(&id)?;
@@ -575,7 +577,7 @@ async fn apply(
             .map_err(err)??;
     typing::deploy().await?;
     if last_removed {
-        clear_unused_tables(&dir)?;
+        super::blocking(move || clear_unused_tables(&dir)).await?;
     }
     Ok(())
 }

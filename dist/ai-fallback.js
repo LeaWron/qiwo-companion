@@ -37,13 +37,19 @@
     el('aiModel').value = local ? 'qwen2.5:1.5b' : 'gpt-4o-mini';
     el('aiKey').value = '';
   };
+  function integer(id, min, max) {
+    const raw = String(el(id).value).trim();
+    const value = Number(raw);
+    if (!raw || !Number.isSafeInteger(value) || value < min || value > max) throw new Error("请输入范围内的整数");
+    return value;
+  }
   el('aiSave').onclick = () => run(async () => {
     const config = {
       enabled: el('aiEnabled').checked, provider_preset: el('aiPreset').value,
       base_url: el('aiBase').value.trim(), model: el('aiModel').value.trim(),
-      api_key: el('aiKey').value, timeout_ms: Number(el('aiTimeout').value),
-      auto_long_sentence: el('aiAuto').checked, auto_min_length: Number(el('aiMin').value),
-      auto_debounce_ms: Number(el('aiDelay').value)
+      api_key: el('aiKey').value, timeout_ms: integer('aiTimeout', 500, 10000),
+      auto_long_sentence: el('aiAuto').checked, auto_min_length: integer('aiMin', 1, 256),
+      auto_debounce_ms: integer('aiDelay', 0, 5000)
     };
     let notice;
     try { notice = await invoke("ai_fallback_save_config", {config}); }

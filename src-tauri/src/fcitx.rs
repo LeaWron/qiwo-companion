@@ -8,7 +8,7 @@ use std::{
     io::Write,
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
+    sync::Mutex,
 };
 
 const DISCONNECTED: &str = "无法连接齐我 Fcitx5 实例，请从输入法菜单重新打开助手";
@@ -44,6 +44,7 @@ impl Info {
     }
 }
 
+#[derive(Clone)]
 struct Client {
     bus: gio::DBusConnection,
     owner: String,
@@ -109,12 +110,15 @@ impl Client {
     }
 }
 
-fn client() -> Result<&'static Client, String> {
-    static CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
-    CLIENT
-        .get_or_init(Client::connect)
-        .as_ref()
-        .map_err(Clone::clone)
+fn client() -> Result<Client, String> {
+    static CLIENT: Mutex<Option<Client>> = Mutex::new(None);
+    let mut slot = CLIENT.lock().map_err(|_| DISCONNECTED.to_string())?;
+    if let Some(client) = slot.as_ref() {
+        return Ok(client.clone());
+    }
+    let client = Client::connect()?;
+    *slot = Some(client.clone());
+    Ok(client)
 }
 
 pub fn info() -> Result<Info, String> {
@@ -575,6 +579,11 @@ mod tests {
     #[ignore]
     fn private_instance_integration() {
         use super::super::*;
+        use crate::{
+            app_update::{check_update, install_ime_update},
+            config::{load_config, save_config},
+            sync_commands::{probe, run_sync},
+        };
         use std::time::{Duration, Instant};
         let profile = PathBuf::from(std::env::var("QIWO_COMPANION_TEST_PROFILE").unwrap());
         assert!(profile.ends_with("qiwo-fcitx5-companion/trial-autotest"));

@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const html = fs.readFileSync(require('node:path').join(__dirname, '../dist/index.html'), 'utf8');
-const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+const script = fs.readFileSync(require('node:path').join(__dirname, '../dist/app.js'), 'utf8');
 function element(tagName) {
   return { tagName, setAttribute(name, value) { this[name] = value; }, value: '', textContent: '', children: [], hidden: false, disabled: false,
     appendChild(node) { this.children.push(node); }, replaceChildren(...nodes) { this.children = nodes; } };
@@ -36,7 +36,7 @@ function fixture(complete = true) {
       return response;
     }
   };
-  const context = vm.createContext({setInterval:()=>{},window: {__TAURI__: {core: {invoke}}}, document: {
+  const context = vm.createContext({clearTimeout(){},setTimeout:()=>{},window: {__TAURI__: {core: {invoke}}}, document: { addEventListener() {},
     getElementById: node, querySelector: () => element(), createElement: element,
   }});
   vm.runInContext(script, context);

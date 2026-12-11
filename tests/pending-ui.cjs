@@ -1,6 +1,6 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const html=fs.readFileSync(require('node:path').join(__dirname,'../dist/index.html'),'utf8');
-const script=html.match(/<script>([\s\S]*?)<\/script>/)[1];
+const script=fs.readFileSync(require('node:path').join(__dirname, '../dist/app.js'), 'utf8');
 function element(tagName){return {tagName,value:'',textContent:'',children:[],hidden:false,disabled:false,checked:false,setAttribute(k,v){this[k]=v;},appendChild(n){this.children.push(n);},replaceChildren(...n){this.children=n;}};}
 const change=(id,path,purpose='configuration',operation='modified')=>({id,path,purpose,operation});
 async function scenario(frontend){
@@ -27,8 +27,20 @@ async function scenario(frontend){
    };});
   }
  };
- const context=vm.createContext({window:{__TAURI__:{core:{invoke}}},document:{getElementById:node,querySelector:()=>element(),createElement:element},setInterval:fn=>{polling=fn;}});
- vm.runInContext(script,context);await new Promise(setImmediate);
+ const context=vm.createContext({window:{__TAURI__:{core:{invoke}}},document:{addEventListener(){},getElementById:node,querySelector:()=>element(),createElement:element},clearTimeout(){},setTimeout:(fn,ms)=>{if(ms<=5000)polling=fn;}});
+ if(frontend==='qiwo-android'){
+   delete context.window.__TAURI__;
+   let start;
+   context.document.addEventListener=(name,fn)=>{if(name==='DOMContentLoaded') start=fn;};
+   context.window.QiwoAndroid={postMessage:async raw=>{
+     const {id,command,args}=JSON.parse(raw);
+     const value=await invoke(command,args);
+     context.window.__QIWO_ASSISTANT__.complete({id,ok:true,value});
+   }};
+   vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../dist/mobile-host.js'),'utf8'),context);
+   start();
+ }else vm.runInContext(script,context);
+ await new Promise(setImmediate);
  assert.match(node('pendingStatus').textContent,/文件同步：未全部完成/);
  assert.match(node('pendingStatus').textContent,/词库尚未合并：1/);
  assert.match(node('pendingStatus').textContent,/另有 3 个配置/,'count files rather than event generations');
@@ -58,4 +70,4 @@ async function scenario(frontend){
  assert.match(node('pendingStatus').textContent,/备份缓存/);
  assert.equal(calls.filter(([n])=>n==='redeploy').length,1,'only explicit deployment invokes the native deploy command');
 }
-(async()=>{for(const frontend of ['fcitx5-rime','weasel','squirrel','ibus-rime'])await scenario(frontend);console.log('PASS: shared pending merge/deploy UI; partial outcomes, scoped cancellation, confirmation before completion, persistent reminders and generation-safe deployment');})().catch(e=>{console.error(e);process.exitCode=1;});
+(async()=>{for(const frontend of ['fcitx5-rime','weasel','squirrel','ibus-rime','qiwo-android'])await scenario(frontend);console.log('PASS: shared pending merge/deploy UI; partial outcomes, scoped cancellation, confirmation before completion, persistent reminders and generation-safe deployment');})().catch(e=>{console.error(e);process.exitCode=1;});

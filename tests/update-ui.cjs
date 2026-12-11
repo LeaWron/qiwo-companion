@@ -40,10 +40,10 @@ async function scenario({ ok, restartRequired }) {
     throw new Error('Unexpected command ' + name);
   };
   const context = vm.createContext({ window: { __TAURI__: { core: { invoke } } },
-    document: { getElementById: id => nodes.get(id), querySelector: s => s === '.sub' ? sub : heading,
+    document: { addEventListener() {}, getElementById: id => nodes.get(id), querySelector: s => s === '.sub' ? sub : heading,
       createElement: () => new Node(), createTextNode: text => ({ textContent: text }) },
-    setInterval: fn => { poll = fn; } });
-  vm.runInContext(html.match(/<script>([\s\S]*?)<\/script>/)[1], context);
+    clearTimeout(){},setTimeout: fn => { poll = fn; } });
+  vm.runInContext(fs.readFileSync(require('node:path').join(__dirname, '../dist/app.js'), 'utf8'), context);
   await new Promise(setImmediate);
   assert.match(sub.textContent, /齐我助手 0\.1\.12 · Fcitx5 0\.1\.2/);
   assert.equal(calls.filter(([name]) => name === 'check_update').length, 1, 'installed settings automatically check updates');
@@ -94,8 +94,8 @@ async function scenario({ ok, restartRequired }) {
     throw new Error('Unexpected command: ' + name);
   };
   const context = vm.createContext({ window: { __TAURI__: { core: { invoke } } },
-    document: { getElementById: id => nodes.get(id) }, setInterval() {} });
-  vm.runInContext(html.match(/<script>([\s\S]*?)<\/script>/)[1], context);
+    document: { addEventListener() {}, getElementById: id => nodes.get(id) }, setTimeout() {} });
+  vm.runInContext(fs.readFileSync(require('node:path').join(__dirname, '../dist/app.js'), 'utf8'), context);
   await new Promise(setImmediate);
   assert.match(nodes.get('status').textContent, /恢复失败.*备份/);
 })().catch(error => { console.error(error); process.exitCode = 1; });
@@ -118,9 +118,9 @@ async function scenario({ ok, restartRequired }) {
     throw Error('Unexpected command: ' + name);
   };
   const context = vm.createContext({window: {__TAURI__: {core: {invoke}}},
-    document: {getElementById: id => nodes.get(id), querySelector: () => new Node(),
-      createElement: () => new Node(), createTextNode: text => ({textContent: text})}, setInterval() {}});
-  vm.runInContext(html.match(/<script>([\s\S]*?)<\/script>/)[1], context);
+    document: { addEventListener() {},getElementById: id => nodes.get(id), querySelector: () => new Node(),
+      createElement: () => new Node(), createTextNode: text => ({textContent: text})}, setTimeout() {}});
+  vm.runInContext(fs.readFileSync(require('node:path').join(__dirname, '../dist/app.js'), 'utf8'), context);
   await new Promise(setImmediate);
   await nodes.get('checkUpdate').onclick();
   await nodes.get('status').children.find(n => n.textContent === '更新输入法').onclick();

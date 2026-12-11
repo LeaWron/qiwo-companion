@@ -27,14 +27,57 @@ fn invoke(args: &[&str]) -> Result<Value, String> {
     if !installed_context() {
         return Err("隔离运行环境不支持系统更新，请从系统菜单打开齐我输入法设置".into());
     }
-    let output = Command::new(HELPER)
+    use std::{
+        io::{Read, Seek},
+        process::Stdio,
+        time::{Duration, Instant},
+    };
+    // Spool output so a full pipe never prevents the helper from exiting.
+    let mut output = tempfile::tempfile().map_err(|_| "无法创建更新结果文件")?;
+    let mut child = Command::new(HELPER)
         .args(args)
-        .output()
-        .map_err(|_| "无法启动齐我更新组件".to_string())?;
-    if output.stdout.len() > 65536 {
+        .stdout(output.try_clone().map_err(|_| "无法读取更新结果")?)
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "无法启动齐我更新组件")?;
+    let install = args.first() == Some(&"install");
+    let deadline = Instant::now()
+        + Duration::from_secs(if install {
+            1800
+        } else if args.first() == Some(&"check") {
+            120
+        } else {
+            10
+        });
+    while child
+        .try_wait()
+        .map_err(|_| "无法读取更新组件状态")?
+        .is_none()
+    {
+        if Instant::now() >= deadline {
+            if install {
+                // Reap without interrupting package installation or rollback.
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+            } else {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            return Err("等待更新组件超时，请查看更新状态".into());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    output.rewind().map_err(|_| "无法读取更新结果")?;
+    let mut bytes = Vec::new();
+    output
+        .take(65537)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "无法读取更新结果")?;
+    if bytes.len() > 65536 {
         return Err("更新组件返回数据过大".into());
     }
-    serde_json::from_slice(&output.stdout).map_err(|_| "更新组件返回格式无效".into())
+    serde_json::from_slice(&bytes).map_err(|_| "更新组件返回格式无效".into())
 }
 
 pub fn local() -> Option<Value> {
@@ -109,6 +152,9 @@ pub fn restart(app: &tauri::AppHandle) -> Result<(), String> {
     launch.args(["--user", "--quiet", "--collect", "--property=Type=exec"]);
     for name in [
         "DISPLAY",
+        "WAYLAND_DISPLAY",
+        "XDG_SESSION_TYPE",
+        "XDG_CURRENT_DESKTOP",
         "DBUS_SESSION_BUS_ADDRESS",
         "XDG_RUNTIME_DIR",
         "XDG_CONFIG_HOME",

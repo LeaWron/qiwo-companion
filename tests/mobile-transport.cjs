@@ -1,7 +1,7 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 (async()=>{
- const requests=[];
- const context=vm.createContext({window:{QiwoAndroid:{postMessage:s=>requests.push(JSON.parse(s))}},Map,Promise,JSON});
+ const requests=[],timers=new Map();let nextTimer=0;
+ const context=vm.createContext({window:{QiwoAndroid:{postMessage:s=>requests.push(JSON.parse(s))}},document:{addEventListener() {}},Map,Promise,JSON,setTimeout:fn=>{timers.set(++nextTimer,fn);return nextTimer;},clearTimeout:id=>timers.delete(id)});
  vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../dist/mobile-host.js'),'utf8'),context);
  const api=context.window.__QIWO_ASSISTANT__;
  const first=api.invoke('probe',{password:'not logged'}),second=api.invoke('load_config');
@@ -16,5 +16,13 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('nod
  await assert.rejects(api.invoke('overflow'),e=>String(e).includes('请求过多'));
  for(const request of requests.slice(2)) api.complete({id:request.id,ok:true,value:null});
  await Promise.all(outstanding);
+ assert.equal(timers.size,0);
+ const missing=api.invoke('probe');
+ const [timeout]=timers.values();timeout();timers.clear();
+ await assert.rejects(missing,e=>String(e).includes('超时'));
+ api.complete({id:requests.at(-1).id,ok:true,value:'late reply'});
+ const recovered=api.invoke('core_info');
+ api.complete({id:requests.at(-1).id,ok:true,value:'ok'});
+ assert.equal(await recovered,'ok');
  console.log('PASS: mobile asynchronous replies, independent requests, structured failure and bounded queue');
 })().catch(e=>{console.error(e);process.exitCode=1;});

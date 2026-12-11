@@ -146,8 +146,7 @@ struct ReleaseIndex {
 async fn release_values(client: &Client) -> Result<Vec<serde_json::Value>, String> {
     type Cache = Option<(std::time::Instant, Vec<serde_json::Value>)>;
     static CACHE: tokio::sync::Mutex<Cache> = tokio::sync::Mutex::const_new(None);
-    let mut cache = CACHE.lock().await;
-    if let Some((time, values)) = cache.as_ref() {
+    if let Some((time, values)) = CACHE.lock().await.as_ref() {
         if time.elapsed() < Duration::from_secs(300) {
             return Ok(values.clone());
         }
@@ -158,7 +157,7 @@ async fn release_values(client: &Client) -> Result<Vec<serde_json::Value>, Strin
         &format!("https://api.github.com/repos/{REPOSITORY}/releases?per_page=100"),
     )
     .await?;
-    *cache = Some((std::time::Instant::now(), values.clone()));
+    *CACHE.lock().await = Some((std::time::Instant::now(), values.clone()));
     Ok(values)
 }
 async fn load_release_values(
@@ -200,7 +199,7 @@ pub struct AssetDigest {
     pub sha256: String,
 }
 impl AssetDigest {
-    fn validate(&self, limit: u64) -> Result<(), String> {
+    pub(super) fn validate(&self, limit: u64) -> Result<(), String> {
         if self.size == 0
             || self.size > limit
             || self.sha256.len() != 64
@@ -422,7 +421,10 @@ pub async fn companion_download(version: &str, directory: &Path) -> Result<PathB
         .find(|a| a.name == name)
         .ok_or("正式发布缺少本平台助手附件")?;
     if public_asset.size != expected.size
-        || public_asset.digest.as_deref() != Some(&format!("sha256:{}", expected.sha256))
+        || !public_asset
+            .digest
+            .as_deref()
+            .is_some_and(|s| s.eq_ignore_ascii_case(&format!("sha256:{}", expected.sha256)))
     {
         return Err("发布清单与公开附件摘要不一致".into());
     }

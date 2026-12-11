@@ -68,7 +68,8 @@
   }
   function change(action) {
     return run(async () => {
-      try { await action(); } finally { await refresh(); }
+      try { await action(); } catch (error) { await refresh().catch(() => {}); throw error; }
+      await refresh();
       return '词库已更新并重新部署';
     });
   }
