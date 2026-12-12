@@ -17,7 +17,7 @@ jobs:
           submodules: recursive
       - name: Setup Rust
         run: rustup toolchain install stable --profile minimal
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         id: network-cache
         with:
           path: |
