@@ -1,4 +1,6 @@
-// Minimal librime-lua transport. Loaded only by the opt-in desktop patch.
+mod direct;
+mod model;
+// Librime-lua transport. Loaded only by the opt-in desktop patch.
 // Resolve the two stable Lua C ABI functions in the host, never link a second VM.
 use std::{
     ffi::{c_char, c_void},
@@ -112,9 +114,49 @@ fn exchange(port: u16, token: &str, route: &str, input: &str, ms: u64) -> Option
     Some(body.to_owned())
 }
 
-// The caller supplies five strings. No pointer escapes this invocation.
+// Lua can close its package handles while a background request is running.
+// Retain one loader reference for the lifetime of the input method.
+fn retain_module() -> bool {
+    static PIN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *PIN.get_or_init(|| unsafe {
+        let address = qiwo_ai_direct as *const c_void;
+        #[cfg(unix)]
+        {
+            let mut info: libc::Dl_info = std::mem::zeroed();
+            libc::dladdr(address, &mut info) != 0
+                && !info.dli_fname.is_null()
+                && !libc::dlopen(info.dli_fname, libc::RTLD_NOW).is_null()
+        }
+        #[cfg(windows)]
+        {
+            #[link(name = "kernel32")]
+            extern "system" {
+                fn GetModuleHandleExW(
+                    flags: u32,
+                    address: *const c_void,
+                    handle: *mut *mut c_void,
+                ) -> i32;
+            }
+            let mut handle = std::ptr::null_mut();
+            GetModuleHandleExW(4, address, &mut handle) != 0
+        }
+    })
+}
+
+/// # Safety
+/// The host must pass its live Lua state on the owning thread.
+#[no_mangle]
+pub unsafe extern "C" fn qiwo_ai_direct(state: *mut c_void) -> i32 {
+    invoke(state, true)
+}
+
+/// # Safety
+/// The host must pass its live Lua state on the owning thread.
 #[no_mangle]
 pub unsafe extern "C" fn qiwo_loopback(state: *mut c_void) -> i32 {
+    invoke(state, false)
+}
+unsafe fn invoke(state: *mut c_void, direct: bool) -> i32 {
     let read = symbol(b"lua_tolstring\0");
     let push = symbol(b"lua_pushlstring\0");
     if read.is_null() || push.is_null() {
@@ -127,14 +169,21 @@ pub unsafe extern "C" fn qiwo_loopback(state: *mut c_void) -> i32 {
     let arg = |i| {
         let mut len = 0;
         let p = read(state, i, &mut len);
-        if p.is_null() || len > 256 {
+        if p.is_null() || len > if direct && i == 1 { 32768 } else { 256 } {
             return None;
         }
         std::str::from_utf8(std::slice::from_raw_parts(p, len))
             .ok()
             .map(str::to_owned)
     };
-    let result = (|| {
+    let result = std::panic::catch_unwind(|| {
+        if direct {
+            if !retain_module() {
+                return None;
+            }
+            return direct::query(std::path::Path::new(&arg(1)?), &arg(2)?, &arg(3)?)
+                .map(|v| v.to_string());
+        }
         exchange(
             arg(1)?.parse().ok()?,
             &arg(2)?,
@@ -142,7 +191,10 @@ pub unsafe extern "C" fn qiwo_loopback(state: *mut c_void) -> i32 {
             &arg(4)?,
             arg(5)?.parse().ok()?,
         )
-    })();
+    })
+    .ok()
+    .flatten();
+    let result = result.or_else(|| direct.then(|| r#"{"status":"miss"}"#.to_owned()));
     if let Some(body) = result {
         push(state, body.as_ptr(), body.len());
         1

@@ -1,23 +1,43 @@
-use std::{env, path::PathBuf, process::Command};
+use std::{env, fs, path::PathBuf, process::Command};
 fn main() {
-    println!("cargo:rerun-if-changed=ai_transport.rs");
-    let output = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("qiwo_ai_transport");
-    let status = Command::new(env::var_os("RUSTC").unwrap())
+    for file in [
+        "Cargo.toml",
+        "Cargo.lock",
+        "lib.rs",
+        "model.rs",
+        "direct.rs",
+    ] {
+        println!("cargo:rerun-if-changed=ai-transport/{file}");
+    }
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let target = env::var("TARGET").unwrap();
+    let dir = out.join("transport-build");
+    let status = Command::new(env::var_os("CARGO").unwrap())
         .args([
-            "--edition=2021",
-            "--crate-type=cdylib",
-            "-C",
-            "opt-level=s",
-            "-C",
-            "strip=symbols",
+            "build",
+            "--locked",
+            "--release",
+            "--manifest-path",
+            "ai-transport/Cargo.toml",
             "--target",
+            &target,
+            "--target-dir",
         ])
-        .arg(env::var("TARGET").unwrap())
-        .arg("ai_transport.rs")
-        .arg("-o")
-        .arg(output)
+        .arg(&dir)
+        .env_remove("RUSTC_WORKSPACE_WRAPPER")
+        .env_remove("CLIPPY_ARGS")
         .status()
-        .expect("build Lua loopback transport");
-    assert!(status.success(), "Lua loopback transport build failed");
+        .expect("build Lua AI transport");
+    assert!(status.success(), "AI transport build failed");
+    let name = match env::var("CARGO_CFG_TARGET_OS").unwrap().as_str() {
+        "windows" => "qiwo_ai_transport.dll",
+        "macos" => "libqiwo_ai_transport.dylib",
+        _ => "libqiwo_ai_transport.so",
+    };
+    fs::copy(
+        dir.join(target).join("release").join(name),
+        out.join("qiwo_ai_transport"),
+    )
+    .unwrap();
     tauri_build::build()
 }

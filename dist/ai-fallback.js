@@ -55,7 +55,7 @@
     try { notice = await invoke("ai_fallback_save_config", {config}); }
     finally { el('aiKey').value = ''; }
     await load();
-    return notice || 'AI 设置已保存';
+    return notice || (config.enabled ? 'AI 设置已保存，可关闭助手，输入法将直接调用模型' : 'AI 已关闭，输入法恢复离线模式');
   });
   el('aiTest').onclick = () => run(async () => {
     await invoke("ai_fallback_test_connection");

@@ -320,13 +320,8 @@ fn main() {
             startup_action,
             open_url
         ])
-        .build(tauri::generate_context!())
-        .expect("error while building qiwo companion")
-        .run(|_, event| {
-            if matches!(event, tauri::RunEvent::Exit) {
-                tauri::async_runtime::block_on(ai_fallback::shutdown());
-            }
-        });
+        .run(tauri::generate_context!())
+        .expect("error while running qiwo companion");
 }
 
 #[cfg(test)]

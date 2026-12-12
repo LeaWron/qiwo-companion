@@ -214,7 +214,7 @@
     <script src="optional-dicts.js" defer></script>
     <details id="aiSettings">
       <summary>AI 整句兜底（用户自配）</summary>
-      <p class="hint">纯可选：支持本地 Ollama / llama.cpp 或自配 OpenAI 兼容 API Key。启用后需保持助手运行。使用远程接口时，触发的输入码会发送到该地址。</p>
+      <p class="hint">纯可选：支持本地 Ollama / llama.cpp 或自配 OpenAI 兼容 API Key。启用并保存后可关闭助手，输入法将直接调用模型。使用远程接口时，触发的输入码会发送到该地址。</p>
       <fieldset id="aiFields" disabled><legend>模型接口</legend>
         <label><input id="aiEnabled" type="checkbox" class="cleanup-select">启用 AI 整句兜底</label>
         <label for="aiPreset">预设</label><select id="aiPreset"><option value="ollama">本地 Ollama</option><option value="openai_compatible">OpenAI 兼容</option></select>

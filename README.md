@@ -1,6 +1,8 @@
 # qiwo-companion
 
-齐我输入法的桌面伴随应用（Tauri，Windows / macOS / Linux 一份代码），
+齐我输入法桌面伴侣使用 Tauri + Rust 自研，按 [GNU GPL v3 或更高版本](LICENSE)（GPL-3.0-or-later）开源。
+
+应用支持 Windows、macOS 和 Linux，
 承载现代设置界面：WebDAV 同步、更新检查与安装。
 以 crate 方式直接链接 `qiwo-sync-core`（子模块），与各端共用同一套同步协议。
 配置文件不是助手自己定的，而是**跟着各平台输入法本体走**，见下。

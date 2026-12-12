@@ -5,3 +5,4 @@ src-tauri/gen/
 __pycache__/
 
 mobile-core/target/
+src-tauri/ai-transport/target/

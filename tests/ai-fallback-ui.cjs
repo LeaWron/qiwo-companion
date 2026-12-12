@@ -42,6 +42,8 @@ async function test() {
   get('aiEnabled').checked=true;
   get('aiAuto').checked=true;
   await get('aiSave').onclick();
+  assert.match(html,/保存后可关闭助手，输入法将直接调用模型/);
+  assert.match(get('aiStatus').textContent,/可关闭助手/);
   assert.equal(cfg.auto_long_sentence,true);
   assert.equal(cfg.timeout_ms,1500);
   assert.equal(get('aiTest').disabled,false);
