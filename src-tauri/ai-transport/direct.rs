@@ -1,4 +1,4 @@
-use crate::model::{self, AiFallbackConfig};
+use crate::model::{self, AiFallbackConfig, Mode};
 use lru::LruCache;
 use serde_json::{json, Value};
 use std::{
@@ -10,11 +10,12 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+type Key = (String, model::AiContext, Mode);
 struct Session {
     path: PathBuf,
     stamp: (SystemTime, u64),
     config: AiFallbackConfig,
-    cache: Mutex<LruCache<String, String>>,
+    cache: Mutex<LruCache<Key, String>>,
 }
 fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
     let meta = fs::metadata(path).ok()?;
@@ -49,26 +50,26 @@ impl Session {
         *current = Some(session.clone());
         Some(session)
     }
-    fn fetch(&self, input: &str) -> Option<String> {
+    fn fetch(&self, input: &Key) -> Option<String> {
         if stamp(&self.path)? != self.stamp {
             return None;
         }
-        let text = model::request(&self.config, input).ok()?;
+        let text = model::request(&self.config, &input.0, Some(&input.1), input.2).ok()?;
         if stamp(&self.path)? != self.stamp {
             return None;
         }
-        self.cache.lock().ok()?.put(input.into(), text.clone());
+        self.cache.lock().ok()?.put(input.clone(), text.clone());
         Some(text)
     }
 }
 struct Job {
     session: Arc<Session>,
-    input: String,
+    input: Key,
     due: Instant,
 }
 impl Job {
-    fn matches(&self, s: &Arc<Session>, input: &str) -> bool {
-        Arc::ptr_eq(&self.session, s) && self.input == input
+    fn matches(&self, s: &Arc<Session>, input: &Key) -> bool {
+        Arc::ptr_eq(&self.session, s) && &self.input == input
     }
 }
 #[derive(Default)]
@@ -105,7 +106,7 @@ fn worker() {
     }
 }
 
-pub fn query(path: &Path, route: &str, input: &str) -> Option<Value> {
+pub fn query(path: &Path, route: &str, input: &str, context: model::AiContext) -> Option<Value> {
     if !model::valid_input(input) || !matches!(route, "rewrite" | "async_query") {
         return None;
     }
@@ -114,6 +115,9 @@ pub fn query(path: &Path, route: &str, input: &str) -> Option<Value> {
     if automatic && (!s.config.auto_long_sentence || input.len() < s.config.auto_min_length) {
         return None;
     }
+    let mode = if automatic { Mode::Auto } else { Mode::Rewrite };
+    let key = (input.to_owned(), context, mode);
+    let input = &key;
     let ready = |text: String| json!({"status":"ready","candidate":text});
     let mut q = QUEUE.lock().ok()?;
     if q.next
@@ -142,7 +146,7 @@ pub fn query(path: &Path, route: &str, input: &str) -> Option<Value> {
         let due = Instant::now() + Duration::from_millis(s.config.auto_debounce_ms);
         q.next = Some(Job {
             session: s,
-            input: input.into(),
+            input: key,
             due,
         });
         WAKE.notify_one();
@@ -158,6 +162,48 @@ mod tests {
         net::TcpListener,
         sync::atomic::{AtomicUsize, Ordering},
     };
+
+    #[test]
+    fn context_is_optional_bounded_and_part_of_identity() {
+        use model::AiContext;
+        for raw in [None, Some("{"), Some(r#"{"candidates":123}"#)] {
+            assert!(AiContext::parse(raw) == AiContext::default());
+        }
+        let raw = json!({"preedit":"音".repeat(400),"candidates":["你\n好","你好","", "拟好","字".repeat(140),"溢出"]});
+        let ctx = AiContext::parse(Some(&raw.to_string()));
+        assert_eq!(ctx.preedit.as_ref().unwrap().chars().count(), 384);
+        assert_eq!(ctx.candidates, ["你好", "拟好", &"字".repeat(128)]);
+        let mut cache = LruCache::<Key, _>::new(NonZeroUsize::new(128).unwrap());
+        cache.put(("nihao".into(), ctx.clone(), Mode::Rewrite), 1);
+        let mut changed = ctx.clone();
+        changed.candidates.reverse();
+        assert!(!cache.contains(&("nihao".into(), changed, Mode::Rewrite)));
+        assert_eq!(cache.get(&("nihao".into(), ctx, Mode::Rewrite)), Some(&1));
+    }
+
+    #[test]
+    fn rejects_chat_and_overlong_output() {
+        use model::sanitize_ai_candidate as clean;
+        for raw in [
+            "<think>你好",
+            "Hello",
+            "Hi all",
+            "请问",
+            "抱歉",
+            "不知道",
+            "好好好好好好",
+            "好123456789",
+        ] {
+            assert!(clean(raw, "nihao").is_none());
+        }
+        assert_eq!(
+            clean("<think>分析\n</think>**“你好？”**。", "nihao").as_deref(),
+            Some("你好？")
+        );
+        assert_eq!(clean("useState", "`useState`").as_deref(), Some("useState"));
+        assert!(clean("好好", "a---").is_none());
+        assert!(clean(&"好".repeat(257), &"a".repeat(256)).is_none());
+    }
 
     #[test]
     fn validation_and_cleaning() {
@@ -176,7 +222,10 @@ mod tests {
             "\x60\x60\x60text\n你好\n\x60\x60\x60",
             "你好。",
         ] {
-            assert_eq!(model::sanitize_ai_candidate(s, 5).as_deref(), Some("你好"));
+            assert_eq!(
+                model::sanitize_ai_candidate(s, "nihao").as_deref(),
+                Some("你好")
+            );
         }
         for s in [
             "",
@@ -185,7 +234,7 @@ mod tests {
             "以下是你的句子",
             &"好".repeat(32),
         ] {
-            assert!(model::sanitize_ai_candidate(s, 5).is_none());
+            assert!(model::sanitize_ai_candidate(s, "nihao").is_none());
         }
     }
 
@@ -205,7 +254,7 @@ mod tests {
         let calls = Arc::new(AtomicUsize::new(0));
         let count = calls.clone();
         let server = thread::spawn(move || {
-            for stream in listener.incoming().take(5) {
+            for stream in listener.incoming().take(6) {
                 let mut stream = stream.unwrap();
                 let mut reader = BufReader::new(&stream);
                 let mut size = 0;
@@ -225,8 +274,31 @@ mod tests {
                 reader.read_exact(&mut body).unwrap();
                 let body: Value = serde_json::from_slice(&body).unwrap();
                 assert_eq!(body["messages"][0]["role"], "system");
+                assert_eq!(body["max_tokens"], 128);
+                assert_eq!(body["temperature"], 0);
+                let messages = body["messages"].as_array().unwrap();
+                let expected = if count.load(Ordering::SeqCst) == 1 {
+                    10
+                } else {
+                    14
+                };
+                assert_eq!(messages.len(), expected);
+                for i in 1..expected {
+                    assert_eq!(
+                        body["messages"][i]["role"],
+                        if i % 2 == 0 { "assistant" } else { "user" }
+                    );
+                }
                 count.fetch_add(1, Ordering::SeqCst);
-                match body["messages"][1]["content"].as_str().unwrap() {
+                match messages.last().unwrap()["content"]
+                    .as_str()
+                    .unwrap()
+                    .lines()
+                    .next()
+                    .unwrap()
+                    .strip_prefix("拼音: ")
+                    .unwrap()
+                {
                     "slow" => thread::sleep(Duration::from_millis(750)),
                     "changju" => thread::sleep(Duration::from_millis(180)),
                     "stale" => panic!("debounce failed"),
@@ -245,8 +317,8 @@ mod tests {
         let path = dir.path().join("ai-fallback.json");
         let save = |c: &AiFallbackConfig| fs::write(&path, serde_json::to_vec(c).unwrap()).unwrap();
         save(&cfg);
-        let rewrite = |input| query(&path, "rewrite", input);
-        let auto = |input| query(&path, "async_query", input).unwrap();
+        let rewrite = |input| query(&path, "rewrite", input, Default::default());
+        let auto = |input| query(&path, "async_query", input, Default::default()).unwrap();
         for _ in 0..2 {
             assert_eq!(rewrite("nihao").unwrap()["candidate"], "你好");
         }
@@ -261,16 +333,22 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+        // A manual retry must bypass even a warm automatic result for the same context.
+        assert_eq!(rewrite("changju").unwrap()["candidate"], "你好");
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
         let s = Session::load(&path).unwrap();
         {
             let mut cache = s.cache.lock().unwrap();
             assert_eq!(cache.cap().get(), 128);
+            cache.get(&("nihao".into(), Default::default(), Mode::Rewrite));
             cache.resize(NonZeroUsize::new(2).unwrap());
-            cache.get("nihao");
-            cache.put("third".into(), "第三".into());
+            cache.put(
+                ("third".into(), Default::default(), Mode::Rewrite),
+                "第三".into(),
+            );
         }
         assert_eq!(rewrite("changju").unwrap()["candidate"], "你好");
-        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        assert_eq!(calls.load(Ordering::SeqCst), 4);
         cfg.model = "新模型".into();
         save(&cfg);
         assert_eq!(rewrite("nihao").unwrap()["candidate"], "新模型");

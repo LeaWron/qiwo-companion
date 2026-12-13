@@ -68,7 +68,46 @@ unsafe fn symbol(name: &[u8]) -> *mut c_void {
     std::ptr::null_mut()
 }
 
-fn exchange(port: u16, token: &str, route: &str, input: &str, ms: u64) -> Option<String> {
+use model::AiContext;
+
+impl AiContext {
+    fn parse(raw: Option<&str>) -> Self {
+        fn clean(s: String, limit: usize) -> Option<String> {
+            let text: String = s
+                .chars()
+                .filter(|c| !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}'))
+                .take(limit)
+                .collect();
+            let text = text.trim();
+            (!text.is_empty()).then(|| text.to_owned())
+        }
+        let ctx: Self = raw
+            .and_then(|v| serde_json::from_str(v).ok())
+            .unwrap_or_default();
+        let mut candidates = Vec::new();
+        for text in ctx.candidates.into_iter().filter_map(|v| clean(v, 128)) {
+            if !candidates.contains(&text) {
+                candidates.push(text);
+            }
+            if candidates.len() == 3 {
+                break;
+            }
+        }
+        Self {
+            preedit: ctx.preedit.and_then(|v| clean(v, 384)),
+            candidates,
+        }
+    }
+}
+
+fn exchange(
+    port: u16,
+    token: &str,
+    route: &str,
+    input: &str,
+    ms: u64,
+    ctx: AiContext,
+) -> Option<String> {
     if token.len() != 64
         || !token.bytes().all(|c| c.is_ascii_hexdigit())
         || !matches!(route, "rewrite" | "async_query")
@@ -89,7 +128,14 @@ fn exchange(port: u16, token: &str, route: &str, input: &str, ms: u64) -> Option
     let remaining = || deadline.checked_duration_since(Instant::now());
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let mut stream = TcpStream::connect_timeout(&addr, remaining()?).ok()?;
-    let body = format!(r#"{{"input":"{input}"}}"#);
+    let mut body = serde_json::json!({"input":input});
+    if let Some(value) = ctx.preedit {
+        body["preedit"] = value.into();
+    }
+    if !ctx.candidates.is_empty() {
+        body["candidates"] = ctx.candidates.into();
+    }
+    let body = body.to_string();
     let request=format!("POST /v1/{route} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Qiwo-Token: {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len());
     stream.set_write_timeout(Some(remaining()?)).ok()?;
     stream.write_all(request.as_bytes()).ok()?;
@@ -169,7 +215,14 @@ unsafe fn invoke(state: *mut c_void, direct: bool) -> i32 {
     let arg = |i| {
         let mut len = 0;
         let p = read(state, i, &mut len);
-        if p.is_null() || len > if direct && i == 1 { 32768 } else { 256 } {
+        if p.is_null()
+            || len
+                > if i == (if direct { 4 } else { 6 }) || direct && i == 1 {
+                    32768
+                } else {
+                    256
+                }
+        {
             return None;
         }
         std::str::from_utf8(std::slice::from_raw_parts(p, len))
@@ -181,8 +234,13 @@ unsafe fn invoke(state: *mut c_void, direct: bool) -> i32 {
             if !retain_module() {
                 return None;
             }
-            return direct::query(std::path::Path::new(&arg(1)?), &arg(2)?, &arg(3)?)
-                .map(|v| v.to_string());
+            return direct::query(
+                std::path::Path::new(&arg(1)?),
+                &arg(2)?,
+                &arg(3)?,
+                AiContext::parse(arg(4).as_deref()),
+            )
+            .map(|v| v.to_string());
         }
         exchange(
             arg(1)?.parse().ok()?,
@@ -190,6 +248,7 @@ unsafe fn invoke(state: *mut c_void, direct: bool) -> i32 {
             &arg(3)?,
             &arg(4)?,
             arg(5)?.parse().ok()?,
+            AiContext::parse(arg(6).as_deref()),
         )
     })
     .ok()

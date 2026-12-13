@@ -691,7 +691,7 @@ dependencies = [
 
 [[package]]
 name = "qiwo-assistant-core"
-version = "0.1.23"
+version = "0.1.24"
 dependencies = [
  "jni",
  "qiwo-sync",

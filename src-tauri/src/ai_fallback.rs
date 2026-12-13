@@ -213,9 +213,11 @@ pub async fn ai_fallback_test_connection() -> Result<()> {
 #[tauri::command]
 pub async fn ai_fallback_rewrite(input: String) -> Result<String> {
     let config = load(&config_path()?)?;
-    tauri::async_runtime::spawn_blocking(move || model::request(&config, &input))
-        .await
-        .map_err(|_| "AI 请求失败")?
+    tauri::async_runtime::spawn_blocking(move || {
+        model::request(&config, &input, None, model::Mode::Rewrite)
+    })
+    .await
+    .map_err(|_| "AI 请求失败")?
 }
 #[cfg(test)]
 mod tests {
